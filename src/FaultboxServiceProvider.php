@@ -12,10 +12,12 @@ use Faultbox\Laravel\Transport\Transport;
 use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Http\Request;
+use Illuminate\Queue\Queue;
 use Illuminate\Queue\Events\JobExceptionOccurred;
 use Illuminate\Queue\Events\JobFailed;
 use Illuminate\Queue\Events\JobProcessed;
 use Illuminate\Queue\Events\JobProcessing;
+use Illuminate\Queue\Events\JobTimedOut;
 use Illuminate\Queue\Events\WorkerStopping;
 use Illuminate\Support\ServiceProvider;
 
@@ -80,7 +82,7 @@ class FaultboxServiceProvider extends ServiceProvider
             self::safely(function () {
                 if ($this->app->resolved(Client::class)) {
                     $this->app->make(QueueMonitor::class)->flushPending();
-                    $this->app->make(Client::class)->flush();
+                    $this->app->make(Client::class)->flushAll();
                 }
             });
         });
@@ -238,9 +240,40 @@ class FaultboxServiceProvider extends ServiceProvider
         $events->listen(JobFailed::class, fn (JobFailed $e) => self::safely(fn () => $monitor()->failed($e)));
         $events->listen(JobExceptionOccurred::class, fn (JobExceptionOccurred $e) => self::safely(fn () => $monitor()->exceptionOccurred($e)));
         $events->listen(JobProcessed::class, fn (JobProcessed $e) => self::safely(fn () => $monitor()->processed($e)));
+        $events->listen(JobTimedOut::class, fn (JobTimedOut $e) => self::safely(fn () => $monitor()->timedOut($e)));
         $events->listen(WorkerStopping::class, fn () => self::safely(function () use ($monitor) {
             $monitor()->flushPending();
-            $this->app->make(Client::class)->flush();
+            $client = $this->app->make(Client::class);
+            // A job still running when the worker stops never finished.
+            $client->jobRuns()?->abandonRunning();
+            $client->flushAll();
         }));
+
+        if ($this->app['config']->get('faultbox.queue.job_runs.enabled', true)) {
+            self::stampDispatches();
+        }
+    }
+
+    /**
+     * Stamp each job's payload when it's dispatched, so the worker can tell
+     * how long it waited in the queue, and which request dispatched it.
+     * Only a time and a correlation ID are added. The provider boots once
+     * per process (Laravel's test teardown clears the hooks between tests).
+     */
+    private static function stampDispatches(): void
+    {
+        Queue::createPayloadUsing(static function (): array {
+            $stamp = [JobRunMonitor::DISPATCHED_AT => round(microtime(true), 3)];
+            try {
+                $app = \Illuminate\Container\Container::getInstance();
+                if ($app->resolved(Client::class) && is_string($id = $app->make(Client::class)->events()->currentCorrelationId())) {
+                    $stamp[JobRunMonitor::CORRELATION_ID] = $id;
+                }
+            } catch (\Throwable) {
+                // The stamp is best effort; dispatching must never fail because of it.
+            }
+
+            return $stamp;
+        });
     }
 }

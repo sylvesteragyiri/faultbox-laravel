@@ -156,6 +156,23 @@ class ServerContractTest extends TestCase
         $this->assertStringContainsString('"count":1', $response->body);
     }
 
+    public function test_job_runs_are_accepted(): void
+    {
+        $this->createJobsTable();
+        \Faultbox\Laravel\Tests\Fixtures\SucceedingJob::dispatch()->onConnection('database');
+        FailingJob::dispatch()->onConnection('database');
+        $this->work();
+        $this->work(); // FailingJob attempt 1: released
+        $this->work(); // attempt 2: failed, also reported as a failed job
+        $batches = $this->client()->telemetryBatches(true);
+        $this->assertCount(1, $batches);
+        $this->assertSame(['succeeded', 'released', 'failed'], array_column($batches[0]['jobs'], 'outcome'));
+
+        $response = $this->client()->sendNow(Client::TELEMETRY_PATH, $batches[0]);
+        $this->assertSame(202, $response->status, "job runs: {$response->status} {$response->body}");
+        $this->assertStringContainsString('"count":3', $response->body);
+    }
+
     public function test_wrong_key_is_rejected_without_throwing(): void
     {
         $this->app['config']->set('faultbox.api_key', 'fbx_' . str_repeat('A', 43));

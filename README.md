@@ -110,6 +110,19 @@ The worker also passes job exceptions to the exception handler. Faultbox skips t
 
 Context set inside a job is cleared when the job ends. Context you set at boot, for example in a service provider, is kept.
 
+## Job runs
+
+Every attempt of every job your workers run, successful ones included, is shown under **Jobs**: runs, success rate, p95 duration and queue wait per job class and queue, plus a list of recent runs you can filter by job, queue, kind and outcome. Failed runs link to their failed job and issue.
+
+- **Each attempt is one run**, with its outcome: `succeeded`, `released` (it threw or called `$this->release()`, and will run again), `failed` (it won't run again) or `timed_out`.
+- **Laravel's wrappers report what they wrap:** a queued notification, mailable, listener or broadcast shows up under its own class, with its kind. Closures are all `Closure`.
+- **Queue wait:** the package stamps each job's payload with its dispatch time, and the worker reports how long the first attempt waited (a delayed job's wait includes its delay). Jobs dispatched by an app without the package have no wait.
+- **Cheap:** runs are buffered in memory and sent with the telemetry batch every 60 seconds (`FAULTBOX_JOB_RUNS_INTERVAL`), every 500 runs, and when the worker stops. Never one request per job. The circuit breaker and time budget apply.
+- **Private:** only the job's class, queue, connection, IDs and timings are sent; never the payload, constructor arguments, models or tags. A custom `displayName()` that isn't a class name is replaced with the job's class.
+- Jobs on the `sync` queue aren't counted: they run inside the request that dispatched them. A job still running when the worker is killed isn't reported.
+
+A busy queue costs disk on the Faultbox server, not memory: about 100 MB per job a second at its default 48-hour retention for successful runs. Set `FAULTBOX_JOB_RUNS_ENABLED=false` to turn it off.
+
 ## Configuration
 
 To publish the config file:
@@ -137,6 +150,8 @@ php artisan vendor:publish --tag=faultbox-config
 | `FAULTBOX_COMMANDS_ENABLED` | `true` | Report artisan command runs. Ignored commands: `commands.ignore` in the config file. |
 | `FAULTBOX_QUEUE_REPORT_ATTEMPTS` | `false` | |
 | `FAULTBOX_QUEUE_REPORT_JOB_EXCEPTIONS` | `false` | |
+| `FAULTBOX_JOB_RUNS_ENABLED` | `true` | Report every queue job attempt, successful ones included (needs `FAULTBOX_QUEUE_ENABLED`). |
+| `FAULTBOX_JOB_RUNS_INTERVAL` | `60` s | How often buffered job runs are sent; also every 500 runs and when the worker stops. |
 
 The config file also sets:
 - `request_headers`, the header allowlist;

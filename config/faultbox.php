@@ -88,6 +88,18 @@ return [
         // default those are skipped so a failing job shows up once, as a
         // queue failure, not again as an ordinary exception on every attempt.
         'report_job_exceptions' => env('FAULTBOX_QUEUE_REPORT_JOB_EXCEPTIONS', false),
+
+        // Every attempt of every job a worker runs, successful ones included,
+        // shown under Jobs: the job class (the notification, mailable or
+        // listener for Laravel's wrappers), queue, outcome, duration and
+        // queue wait. Never payloads or arguments. Runs are batched and sent
+        // every `interval` seconds, every 500 runs, and when the worker stops.
+        // A busy queue costs disk on the Faultbox server: successful runs are
+        // kept for its short-lived retention (48 hours by default).
+        'job_runs' => [
+            'enabled' => env('FAULTBOX_JOB_RUNS_ENABLED', true),
+            'interval' => (float) env('FAULTBOX_JOB_RUNS_INTERVAL', 60),
+        ],
     ],
 
     /*

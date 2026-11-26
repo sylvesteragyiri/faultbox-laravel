@@ -80,6 +80,12 @@ class Client
 
     private int $droppedCache = 0;
 
+    /** Records queue job runs; null when job-run monitoring is off. */
+    private ?JobRunMonitor $jobRuns = null;
+
+    /** Set during flushAll(): send buffered job runs even if they aren't due. */
+    private bool $forceJobRuns = false;
+
     public function __construct(
         private readonly Application $app,
         private readonly EventFactory $events,
@@ -198,10 +204,24 @@ class Client
     }
 
     /**
+     * Send everything buffered now, job runs included even when they aren't
+     * due yet. Runs when a queue worker stops and at shutdown.
+     */
+    public function flushAll(): void
+    {
+        $this->forceJobRuns = true;
+        try {
+            $this->flush();
+        } finally {
+            $this->forceJobRuns = false;
+        }
+    }
+
+    /**
      * Delivery health in this process: whether the circuit breaker is open,
      * until when, and how many events were dropped to protect the app.
      *
-     * @return array{breaker_open: bool, paused_until: ?float, dropped_by_breaker: int, dropped_by_budget: int, dropped_notifications: int, dropped_mails: int, dropped_commands: int, dropped_cache: int}
+     * @return array{breaker_open: bool, paused_until: ?float, dropped_by_breaker: int, dropped_by_budget: int, dropped_notifications: int, dropped_mails: int, dropped_commands: int, dropped_cache: int, dropped_job_runs: int}
      */
     public function stats(): array
     {
@@ -214,6 +234,7 @@ class Client
             'dropped_mails' => $this->mails?->dropped() ?? 0,
             'dropped_commands' => $this->commands?->dropped() ?? 0,
             'dropped_cache' => $this->droppedCache,
+            'dropped_job_runs' => $this->jobRuns?->dropped() ?? 0,
         ];
     }
 
@@ -243,6 +264,12 @@ class Client
         return $this->commands;
     }
 
+    /** @internal The job-run monitor, or null when job-run monitoring is off. */
+    public function jobRuns(): ?JobRunMonitor
+    {
+        return $this->jobRuns;
+    }
+
     /** @internal The cache monitor, or null when cache monitoring is off. */
     public function cache(): ?CacheMonitor
     {
@@ -253,17 +280,18 @@ class Client
      * @internal Settles the monitors and returns the telemetry batches to
      * send: usually one, more only when a list passes the server's limit.
      * Cache totals are pooled across processes and only included when the
-     * pool is due.
+     * pool is due; job runs are included when due (JobRunMonitor::drainDue).
      *
      * @return list<array>
      */
-    public function telemetryBatches(): array
+    public function telemetryBatches(bool $forceJobRuns = false): array
     {
         $lists = [
             'notifications' => array_chunk($this->notifications?->drainItems() ?? [], self::MAX_PER_LIST),
             'mails' => array_chunk($this->mails?->drainItems() ?? [], self::MAX_PER_LIST),
             'commands' => array_chunk($this->commands?->drainItems() ?? [], self::MAX_PER_LIST),
             'cache' => array_chunk($this->cacheItems(), self::MAX_PER_LIST),
+            'jobs' => array_chunk($this->jobRuns?->drainDue($forceJobRuns || $this->forceJobRuns) ?? [], self::MAX_PER_LIST),
         ];
         $count = max(array_map('count', $lists));
         if ($count === 0) {
@@ -295,6 +323,10 @@ class Client
         $this->mails = ($config['mail']['enabled'] ?? true) ? new MailMonitor($this->events) : null;
         $this->commands = ($config['commands']['enabled'] ?? true)
             ? new CommandMonitor((array) ($config['commands']['ignore'] ?? CommandMonitor::DEFAULT_IGNORE))
+            : null;
+        $queue = $config['queue'] ?? [];
+        $this->jobRuns = (($queue['enabled'] ?? true) && ($queue['job_runs']['enabled'] ?? true))
+            ? new JobRunMonitor((float) ($queue['job_runs']['interval'] ?? 60), fn (): float => ($this->clock)())
             : null;
         $this->cache = ($config['cache']['enabled'] ?? true)
             ? new CacheMonitor((array) ($config['cache']['ignore'] ?? CacheMonitor::DEFAULT_IGNORE))

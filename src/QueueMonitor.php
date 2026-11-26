@@ -7,6 +7,7 @@ use Illuminate\Queue\Events\JobExceptionOccurred;
 use Illuminate\Queue\Events\JobFailed;
 use Illuminate\Queue\Events\JobProcessed;
 use Illuminate\Queue\Events\JobProcessing;
+use Illuminate\Queue\Events\JobTimedOut;
 use Illuminate\Queue\ManuallyFailedException;
 
 /**
@@ -24,6 +25,9 @@ use Illuminate\Queue\ManuallyFailedException;
  * The worker fires JobFailed before JobExceptionOccurred, and the sync queue
  * fires them the other way round, so a failure stays pending until the
  * event that settles it arrives.
+ *
+ * It also hands every attempt's start and outcome to the JobRunMonitor, so
+ * successful runs are counted too (M10).
  */
 final class QueueMonitor
 {
@@ -46,6 +50,7 @@ final class QueueMonitor
         $this->guard(function () use ($event) {
             // Context set inside one job must not leak into the next one in a
             // long-running worker, but context set at boot must survive.
+            $this->client->jobRuns()?->start($event->job);
             $this->savedContext = $this->client->events()->snapshot();
             $this->client->setContext(['queue_job' => [
                 'name' => $event->job->resolveName(),
@@ -84,6 +89,8 @@ final class QueueMonitor
     public function exceptionOccurred(JobExceptionOccurred $event): void
     {
         $this->guard(function () use ($event) {
+            // The worker has already marked a job with no retries left as failed.
+            $this->client->jobRuns()?->finish($event->job, JobRunMonitor::outcomeOf($event->job, $event->exception));
             $this->client->markJobException($event->exception);
             $id = spl_object_id($event->job);
 
@@ -108,6 +115,7 @@ final class QueueMonitor
     public function processed(JobProcessed $event): void
     {
         $this->guard(function () use ($event) {
+            $this->client->jobRuns()?->finish($event->job, JobRunMonitor::outcomeOfProcessed($event->job));
             $id = spl_object_id($event->job);
             if (isset($this->pending[$id])) {
                 // The job returned normally after calling $this->fail().
@@ -118,6 +126,12 @@ final class QueueMonitor
             $this->endJob();
             $this->client->flush();
         });
+    }
+
+    /** The job ran past its timeout; the worker is about to stop or throw. */
+    public function timedOut(JobTimedOut $event): void
+    {
+        $this->guard(fn () => $this->client->jobRuns()?->finish($event->job, 'timed_out'));
     }
 
     /** Settle anything left over, e.g. when the worker stops mid-job. */
