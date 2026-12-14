@@ -82,7 +82,7 @@ Turn it off with `FAULTBOX_CACHE_ENABLED=false`.
 
 ## Outgoing requests
 
-Calls your app makes to other services with Laravel's HTTP client (`Http::get()`, pools and async calls included) are counted per host: how many, how many failed or timed out, and how long they took, plus a few samples of the slow and failed ones. Faultbox stores them already; the page that shows them is still to come.
+Calls your app makes to other services with Laravel's HTTP client (`Http::get()`, pools and async calls included) are counted per host: how many, how many failed or timed out, and how long they took, plus a few samples of the slow and failed ones. They're on Faultbox's **Outgoing** page, and an alert channel can tell you when a host fails too often or gets slow.
 
 - **Not every call is seen.** Only Laravel's HTTP client fires events. Calls made with Guzzle directly, and SDKs with their own HTTP client (Stripe's, by default), aren't counted. With Guzzle 8, neither is a host that stops halfway through its answer.
 - **Each attempt is a call:** `Http::retry(3)` that fails three times counts three. A redirect counts once, under the host that answered.
