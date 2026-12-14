@@ -3,14 +3,9 @@
 namespace Faultbox\Laravel\Support;
 
 /**
- * Pools cache totals across every PHP process on the machine (or container)
- * in one small file, so they're sent at most once per interval instead of
- * once per request. PHP-FPM keeps nothing between requests, so without this
- * a cached session would make every request send a batch.
- *
- * Each flush adds its totals under an exclusive lock: one local file read
- * and write, after the response. The flush that finds the pool older than
- * the interval takes everything and sends it.
+ * Pools cache totals across processes (FilePool), so they're sent at most
+ * once per interval instead of once per request: with sessions in the cache,
+ * every request would otherwise send a batch.
  */
 final class CachePool
 {
@@ -19,11 +14,14 @@ final class CachePool
 
     private const COUNTERS = ['hits', 'misses', 'writes', 'deletes', 'failures'];
 
+    private readonly FilePool $pool;
+
     public function __construct(
-        private readonly string $path,
+        string $path,
         private readonly float $interval,
         private readonly string $other,
     ) {
+        $this->pool = new FilePool($path);
     }
 
     /**
@@ -40,37 +38,16 @@ final class CachePool
         if ($this->interval <= 0) {
             return $counts; // pooling off: send with every flush
         }
-        $handle = @fopen($this->path, 'c+');
-        if ($handle === false) {
-            throw new \RuntimeException('The cache pool file cannot be opened.');
-        }
-        try {
-            if (! flock($handle, LOCK_EX)) {
-                throw new \RuntimeException('The cache pool file cannot be locked.');
-            }
-            $pool = json_decode((string) stream_get_contents($handle), true);
-            if (! is_array($pool) || ! is_array($pool['counts'] ?? null)) {
-                $pool = ['since' => $now, 'counts' => []];
-            }
+        $data = $this->pool->update($now, function (array $data) use ($counts): array {
+            $data = ['counts' => is_array($data['counts'] ?? null) ? $data['counts'] : []];
             foreach ($counts as $count) {
-                $this->merge($pool['counts'], $count);
+                $this->merge($data['counts'], $count);
             }
-            $due = $now - (float) $pool['since'] >= $this->interval || $now < (float) $pool['since'];
-            $out = [];
-            if ($due) {
-                $out = array_values($pool['counts']);
-                $pool = ['since' => $now, 'counts' => []];
-            }
-            ftruncate($handle, 0);
-            rewind($handle);
-            fwrite($handle, (string) json_encode($pool));
-            fflush($handle);
-            flock($handle, LOCK_UN);
 
-            return $out;
-        } finally {
-            fclose($handle);
-        }
+            return $data;
+        }, fn (): float => $this->interval);
+
+        return array_values($data['counts'] ?? []);
     }
 
     private function merge(array &$pool, array $count): void
@@ -86,11 +63,5 @@ final class CachePool
         foreach (self::COUNTERS as $counter) {
             $pool[$id][$counter] += (int) ($count[$counter] ?? 0);
         }
-    }
-
-    /** Where a pool lives: one file per Faultbox server, project key and environment. */
-    public static function defaultPath(string $key): string
-    {
-        return rtrim(sys_get_temp_dir(), '/\\') . DIRECTORY_SEPARATOR . 'faultbox-cache-' . $key . '.json';
     }
 }

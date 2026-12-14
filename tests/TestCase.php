@@ -21,6 +21,8 @@ abstract class TestCase extends Orchestra
         'faultbox.circuit_breaker.store' => 'memory',
         // Likewise the cache pool; CacheMonitorTest turns cache monitoring on.
         'faultbox.cache.enabled' => false,
+        // And the outgoing pool; OutgoingMonitorTest turns it on.
+        'faultbox.outgoing.enabled' => false,
     ];
 
     protected function getPackageProviders($app): array

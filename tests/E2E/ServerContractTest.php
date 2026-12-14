@@ -5,8 +5,10 @@ namespace Faultbox\Laravel\Tests\E2E;
 use Faultbox\Laravel\Client;
 use Faultbox\Laravel\Facades\Faultbox;
 use Faultbox\Laravel\Tests\Fixtures\FailingJob;
+use Faultbox\Laravel\Tests\Fixtures\LocalHttpServer;
 use Faultbox\Laravel\Tests\Fixtures\ManualFailJob;
 use Faultbox\Laravel\Tests\TestCase;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Route;
 
 /**
@@ -30,6 +32,9 @@ class ServerContractTest extends TestCase
             'faultbox.release' => 'e2e-' . date('Ymd'),
             'faultbox.retries' => 2,
             'faultbox.cache.interval' => 0, // no pooling: send cache totals with each flush
+            'faultbox.outgoing.enabled' => true,
+            'faultbox.outgoing.interval' => 0,
+            'faultbox.outgoing.slow_ms' => 0, // every call is a sample
             'cache.default' => 'array',
         ];
         parent::setUp();
@@ -171,6 +176,29 @@ class ServerContractTest extends TestCase
         $response = $this->client()->sendNow(Client::TELEMETRY_PATH, $batches[0]);
         $this->assertSame(202, $response->status, "job runs: {$response->status} {$response->body}");
         $this->assertStringContainsString('"count":3', $response->body);
+    }
+
+    public function test_outgoing_calls_are_accepted(): void
+    {
+        $server = new LocalHttpServer();
+        try {
+            Http::get($server->url . '/status/200?token=s3cret');
+            Http::post($server->url . '/status/503/orders/991');
+            rescue(fn () => Http::get('http://' . LocalHttpServer::closedHost() . '/v1/down'), report: false);
+        } finally {
+            $server->stop();
+        }
+        Http::fake(['*' => Http::response('', 429)]);
+        foreach (['https://shop.example.com:8443/', 'http://[::1]:9200/_search', 'https://bücher.example/a%20b/'] as $url) {
+            Http::get($url);
+        }
+        $batches = $this->client()->telemetryBatches();
+        $this->assertCount(1, $batches);
+        $this->assertGreaterThanOrEqual(5, count($batches[0]['outgoing']));
+        $this->assertCount(6, $batches[0]['outgoing_samples']);
+
+        $response = $this->client()->sendNow(Client::TELEMETRY_PATH, $batches[0]);
+        $this->assertSame(202, $response->status, "outgoing: {$response->status} {$response->body}");
     }
 
     public function test_wrong_key_is_rejected_without_throwing(): void

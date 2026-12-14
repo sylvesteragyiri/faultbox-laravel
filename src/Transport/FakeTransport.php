@@ -84,6 +84,18 @@ final class FakeTransport implements Transport
         return $this->telemetryItems('cache');
     }
 
+    /** @return list<array> outgoing-call totals per host and 5-minute period, across batches */
+    public function outgoing(): array
+    {
+        return $this->telemetryItems('outgoing');
+    }
+
+    /** @return list<array> slow and failed outgoing calls, across batches */
+    public function outgoingSamples(): array
+    {
+        return $this->telemetryItems('outgoing_samples');
+    }
+
     private function telemetryItems(string $list): array
     {
         return array_merge([], ...array_map(static fn (array $b) => $b[$list] ?? [], $this->telemetryBatches()));

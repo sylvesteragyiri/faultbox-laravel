@@ -80,6 +80,18 @@ Cache hits, misses, writes, deletes and failed writes are shown under **Cache**,
 
 Turn it off with `FAULTBOX_CACHE_ENABLED=false`.
 
+## Outgoing requests
+
+Calls your app makes to other services with Laravel's HTTP client (`Http::get()`, pools and async calls included) are counted per host: how many, how many failed or timed out, and how long they took, plus a few samples of the slow and failed ones. Faultbox stores them already; the page that shows them is still to come.
+
+- **Not every call is seen.** Only Laravel's HTTP client fires events. Calls made with Guzzle directly, and SDKs with their own HTTP client (Stripe's, by default), aren't counted. With Guzzle 8, neither is a host that stops halfway through its answer.
+- **Each attempt is a call:** `Http::retry(3)` that fails three times counts three. A redirect counts once, under the host that answered.
+- **Private:** only the method, host, a path pattern, the status and the duration are sent. Never query strings, credentials in the URL, headers, bodies or error messages. In paths, segments with a digit (except versions such as `v1`), emails and long tokens become `*`: `/v1/customers/cus_9s6` is sent as `/v1/customers/*`. A short name made only of letters, as in `/users/jane`, looks like any other word and is sent as it is.
+- **Once a minute:** totals are pooled like the cache's, so there's never a request per call. While calls are failing they're sent sooner, at most every 10 seconds.
+- **Many hosts?** If each customer has a host of their own, count them as one with `outgoing.group` in `config/faultbox.php`, for example `['*.myshopify.com']`. `outgoing.ignore` leaves hosts out.
+
+Turn it off with `FAULTBOX_OUTGOING_ENABLED=false`.
+
 ## Manual reporting and context
 
 ```php
@@ -147,6 +159,8 @@ php artisan vendor:publish --tag=faultbox-config
 | `FAULTBOX_NOTIFICATIONS_ENABLED` | `true` | Report Laravel notifications. |
 | `FAULTBOX_MAIL_ENABLED` | `true` | Report mail sent directly (Mailables, `Mail::raw`). |
 | `FAULTBOX_CACHE_ENABLED` | `true` | Report cache totals per store and key pattern, about once a minute. Ignored keys: `cache.ignore` in the config file. |
+| `FAULTBOX_OUTGOING_ENABLED` | `true` | Report calls made with Laravel's HTTP client, as totals per host. Ignored and grouped hosts: `outgoing.ignore` and `outgoing.group` in the config file. |
+| `FAULTBOX_OUTGOING_SLOW_MS` | `1000` ms | Outgoing calls at least this slow are also kept as samples. |
 | `FAULTBOX_COMMANDS_ENABLED` | `true` | Report artisan command runs. Ignored commands: `commands.ignore` in the config file. |
 | `FAULTBOX_QUEUE_REPORT_ATTEMPTS` | `false` | |
 | `FAULTBOX_QUEUE_REPORT_JOB_EXCEPTIONS` | `false` | |

@@ -80,6 +80,14 @@ class Client
 
     private int $droppedCache = 0;
 
+    /** Counts calls to other services; null when outgoing monitoring is off. */
+    private ?OutgoingMonitor $outgoing = null;
+
+    /** Pools outgoing totals across processes, like the cache's. */
+    private ?Support\OutgoingPool $outgoingPool = null;
+
+    private int $droppedOutgoing = 0;
+
     /** Records queue job runs; null when job-run monitoring is off. */
     private ?JobRunMonitor $jobRuns = null;
 
@@ -221,7 +229,7 @@ class Client
      * Delivery health in this process: whether the circuit breaker is open,
      * until when, and how many events were dropped to protect the app.
      *
-     * @return array{breaker_open: bool, paused_until: ?float, dropped_by_breaker: int, dropped_by_budget: int, dropped_notifications: int, dropped_mails: int, dropped_commands: int, dropped_cache: int, dropped_job_runs: int}
+     * @return array{breaker_open: bool, paused_until: ?float, dropped_by_breaker: int, dropped_by_budget: int, dropped_notifications: int, dropped_mails: int, dropped_commands: int, dropped_cache: int, dropped_job_runs: int, dropped_outgoing: int}
      */
     public function stats(): array
     {
@@ -235,6 +243,7 @@ class Client
             'dropped_commands' => $this->commands?->dropped() ?? 0,
             'dropped_cache' => $this->droppedCache,
             'dropped_job_runs' => $this->jobRuns?->dropped() ?? 0,
+            'dropped_outgoing' => $this->droppedOutgoing,
         ];
     }
 
@@ -276,22 +285,31 @@ class Client
         return $this->cache;
     }
 
+    /** @internal The outgoing-call monitor, or null when outgoing monitoring is off. */
+    public function outgoing(): ?OutgoingMonitor
+    {
+        return $this->outgoing;
+    }
+
     /**
      * @internal Settles the monitors and returns the telemetry batches to
      * send: usually one, more only when a list passes the server's limit.
-     * Cache totals are pooled across processes and only included when the
-     * pool is due; job runs are included when due (JobRunMonitor::drainDue).
+     * Cache and outgoing-call totals are pooled across processes and only
+     * included when their pool is due; job runs are included when due (JobRunMonitor::drainDue).
      *
      * @return list<array>
      */
     public function telemetryBatches(bool $forceJobRuns = false): array
     {
+        [$outgoing, $outgoingSamples] = $this->outgoingItems();
         $lists = [
             'notifications' => array_chunk($this->notifications?->drainItems() ?? [], self::MAX_PER_LIST),
             'mails' => array_chunk($this->mails?->drainItems() ?? [], self::MAX_PER_LIST),
             'commands' => array_chunk($this->commands?->drainItems() ?? [], self::MAX_PER_LIST),
             'cache' => array_chunk($this->cacheItems(), self::MAX_PER_LIST),
             'jobs' => array_chunk($this->jobRuns?->drainDue($forceJobRuns || $this->forceJobRuns) ?? [], self::MAX_PER_LIST),
+            'outgoing' => array_chunk($outgoing, self::MAX_PER_LIST),
+            'outgoing_samples' => array_chunk($outgoingSamples, self::MAX_PER_LIST),
         ];
         $count = max(array_map('count', $lists));
         if ($count === 0) {
@@ -332,15 +350,33 @@ class Client
             ? new CacheMonitor((array) ($config['cache']['ignore'] ?? CacheMonitor::DEFAULT_IGNORE))
             : null;
         if ($this->cache !== null) {
-            $path = $config['cache']['pool_path'] ?? null;
             $this->cachePool = new Support\CachePool(
-                is_string($path) && $path !== ''
-                    ? $path
-                    : Support\CachePool::defaultPath(md5(($config['dsn'] ?? '') . "\0" . ($config['api_key'] ?? '') . "\0" . $this->events->batchEnvironment())),
+                $this->poolPath('cache'),
                 (float) ($config['cache']['interval'] ?? 60),
                 CacheMonitor::OTHER,
             );
         }
+        $outgoing = $config['outgoing'] ?? [];
+        $this->outgoing = ($outgoing['enabled'] ?? true)
+            ? new OutgoingMonitor(
+                max(0, (int) ($outgoing['slow_ms'] ?? 1000)),
+                array_values(array_filter((array) ($outgoing['ignore'] ?? []), 'is_string')),
+                array_values(array_filter((array) ($outgoing['group'] ?? []), 'is_string')),
+                fn (): float => ($this->clock)(),
+                fn (): ?string => $this->events->currentCorrelationId(),
+            )
+            : null;
+        $this->outgoingPool = $this->outgoing === null ? null
+            : new Support\OutgoingPool($this->poolPath('outgoing'), (float) ($outgoing['interval'] ?? 60));
+    }
+
+    private function poolPath(string $kind): string
+    {
+        $path = $this->config[$kind]['pool_path'] ?? null;
+
+        return is_string($path) && $path !== ''
+            ? $path
+            : Support\FilePool::defaultPath($kind, md5(($this->config['dsn'] ?? '') . "\0" . ($this->config['api_key'] ?? '') . "\0" . $this->events->batchEnvironment()));
     }
 
     /** Cache totals to send now: the pool's contents when it's due. */
@@ -363,6 +399,28 @@ class Client
         $timestamp = (new \DateTimeImmutable('now', new \DateTimeZone('UTC')))->format('Y-m-d\TH:i:s.v\Z');
 
         return array_map(static fn (array $count) => ['timestamp' => $timestamp] + $count, $due);
+    }
+
+    /**
+     * Outgoing-call totals and samples to send now: the pool's contents when
+     * it's due. The pool is only opened when the app has called something.
+     *
+     * @return array{0: list<array>, 1: list<array>}
+     */
+    private function outgoingItems(): array
+    {
+        $new = $this->outgoing?->drain();
+        if ($new === null || $new['totals'] === [] || $this->outgoingPool === null) {
+            return [[], []];
+        }
+        $now = ($this->clock)();
+        try {
+            return OutgoingMonitor::items($this->outgoingPool->add($new, $now), $now);
+        } catch (\RuntimeException) {
+            $this->droppedOutgoing += count($new['totals']);
+
+            return [[], []];
+        }
     }
 
     /** @internal Replaces the circuit breaker (tests, and the service provider). */

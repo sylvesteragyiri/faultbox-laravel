@@ -154,6 +154,30 @@ return [
         'ignore' => ['illuminate:*', 'framework/schedule*', 'laravel:pulse:*', 'telescope:*', 'faultbox*'],
     ],
 
+    /*
+    |--------------------------------------------------------------------------
+    | Outgoing requests
+    |--------------------------------------------------------------------------
+    |
+    | Calls made with Laravel's HTTP client (Http::get() and so on) are counted
+    | per host: how many, how they ended and how long they took, with a few
+    | samples of failed calls and of those slower than `slow_ms`. Only the
+    | method, host, a path pattern (/v1/customers/*) and the status are sent:
+    | never query strings, headers, bodies or error messages.
+    |
+    | Hosts matching `ignore` aren't counted. Hosts matching a `group` pattern
+    | are counted as one: use it when each customer has a host of their own,
+    | e.g. '*.myshopify.com'.
+    |
+    */
+
+    'outgoing' => [
+        'enabled' => env('FAULTBOX_OUTGOING_ENABLED', true),
+        'slow_ms' => (int) env('FAULTBOX_OUTGOING_SLOW_MS', 1000),
+        'ignore' => [],
+        'group' => [],
+    ],
+
     'commands' => [
         'enabled' => env('FAULTBOX_COMMANDS_ENABLED', true),
         'ignore' => [

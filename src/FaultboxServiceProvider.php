@@ -73,6 +73,7 @@ class FaultboxServiceProvider extends ServiceProvider
         $this->registerMailMonitoring();
         $this->registerCommandMonitoring();
         $this->registerCacheMonitoring();
+        $this->registerOutgoingMonitoring();
         $this->registerOctane();
 
         // Web requests buffer events; send them once the response is out.
@@ -169,6 +170,29 @@ class FaultboxServiceProvider extends ServiceProvider
                 static fn () => $app->make(Client::class)->cache()?->record($counter, $e->storeName ?? null, $e->key ?? null)
             ));
         }
+    }
+
+    /**
+     * Calls to other services through Laravel's HTTP client. Matched by event
+     * name, so the package doesn't depend on illuminate/http. Faultbox's own
+     * deliveries don't use that client, so they're never counted.
+     */
+    private function registerOutgoingMonitoring(): void
+    {
+        if (! $this->app['config']->get('faultbox.outgoing.enabled', true)) {
+            return;
+        }
+        $events = $this->app->make('events');
+        $monitor = fn () => $this->app->make(Client::class)->outgoing();
+        $events->listen('Illuminate\Http\Client\Events\RequestSending', fn ($e) => self::safely(
+            fn () => $monitor()?->sending($e->request)
+        ));
+        $events->listen('Illuminate\Http\Client\Events\ResponseReceived', fn ($e) => self::safely(
+            fn () => $monitor()?->received($e->request, $e->response)
+        ));
+        $events->listen('Illuminate\Http\Client\Events\ConnectionFailed', fn ($e) => self::safely(
+            fn () => $monitor()?->failed($e->request, $e->exception)
+        ));
     }
 
     /** Artisan commands, scheduled ones included. */

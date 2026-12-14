@@ -26,6 +26,7 @@ First release, for Faultbox server API v1.
   - **`Client::stats()`** reports breaker state and dropped events.
 - **Telemetry batches:** notifications, mail and commands go out together, one `POST /api/v1/telemetry` per flush (after the response, after each job, at shutdown), under the circuit breaker and time budget. Needs a Faultbox server with migrations `00008` and `00009`.
 - **Queue job runs:** every attempt of every job a worker runs, successful ones included, with its outcome (`succeeded`, `released`, `failed`, `timed_out`), duration and queue wait. Wrapped notifications, mailables, listeners and broadcasts report their own class and kind. Buffered and sent every 60 s, every 500 runs and when the worker stops; never payloads or arguments. `FAULTBOX_JOB_RUNS_ENABLED=false` turns it off. Needs a Faultbox server with migration `00013`.
+- **Outgoing requests:** calls made with Laravel's HTTP client, totalled per host and 5-minute period by outcome (`ok`, `client_error`, `rate_limited`, `server_error`, `timed_out`, `connection_failed`) and duration, with a few samples of slow and failed calls. Pooled across processes and sent once a minute, or within about 10 seconds while calls are failing. Only the method, host, a path pattern and the status are sent. `FAULTBOX_OUTGOING_ENABLED=false` turns it off. Needs a Faultbox server with migration `00014`.
 - **Laravel notification monitoring:** every notification per channel, sent or failed.
   - Thrown channel failures are attributed to their exception.
   - Cancelled sends aren't counted.
