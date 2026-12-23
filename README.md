@@ -7,7 +7,7 @@ Reports exceptions and failed queue jobs from Laravel 12 and 13 to a self-hosted
   - a job that used up its retries,
   - a job that called `$this->fail()`,
   - an attempt that will be retried.
-- **Never slows down a request:** it only sends when something goes wrong, and in web requests only after the response has gone to the browser. A circuit breaker and strict time limits mean a Faultbox outage costs at most one short timeout per minute. See [Safety](#safety-it-never-slows-down-or-breaks-your-app).
+- **Never slows down a request:** in web requests it only sends after the response has gone to the browser, and totals about once a minute. A circuit breaker and strict time limits mean a Faultbox outage costs at most one short timeout per minute. See [Safety](#safety-it-never-slows-down-or-breaks-your-app).
 - **Private by default:**
   - Only an allowlist of request headers is sent, and only the user's ID.
   - Values under keys like `password`, `token` and `secret` are redacted everywhere.
@@ -92,6 +92,18 @@ Calls your app makes to other services with Laravel's HTTP client (`Http::get()`
 
 Turn it off with `FAULTBOX_OUTGOING_ENABLED=false`.
 
+## Requests
+
+Every request your app answers is counted per route: how many, how they ended (1xx to 3xx, 4xx, 5xx) and how long they took. A few are also kept as examples: failed ones (5xx), those over a second, and 1% of the rest. They're on Faultbox's **Requests** page.
+
+- **Private:** only the method, the route pattern, the status, the duration and the correlation ID are sent: `/bookings/{id}`, never `/bookings/42`. Never URLs, parameter values, query strings, headers, bodies or users.
+- **Per route, not per URL:** requests that match no route are counted together as `(not found)`, so bots probing random paths don't fill the list. So are requests turned away before routing, such as those in maintenance mode.
+- **Duration** runs from the start of the request until its response is ready. A streamed response isn't timed to its end.
+- **About once a minute:** each request adds a line to a file in the temp directory, after its response has gone out. Whichever request finds that a minute has passed sends the totals. Octane workers add their lines every 10 seconds. A quiet app sends its last totals with its next request.
+- **Not counted:** `OPTIONS` requests, Laravel's health check (`/up`) and whatever matches `requests.ignore` in `config/faultbox.php`, by URI or route name: `['/up', 'horizon/*', 'telescope*']`.
+
+Turn it off with `FAULTBOX_REQUESTS_ENABLED=false`.
+
 ## Manual reporting and context
 
 ```php
@@ -161,6 +173,9 @@ php artisan vendor:publish --tag=faultbox-config
 | `FAULTBOX_CACHE_ENABLED` | `true` | Report cache totals per store and key pattern, about once a minute. Ignored keys: `cache.ignore` in the config file. |
 | `FAULTBOX_OUTGOING_ENABLED` | `true` | Report calls made with Laravel's HTTP client, as totals per host. Ignored and grouped hosts: `outgoing.ignore` and `outgoing.group` in the config file. |
 | `FAULTBOX_OUTGOING_SLOW_MS` | `1000` ms | Outgoing calls at least this slow are also kept as samples. |
+| `FAULTBOX_REQUESTS_ENABLED` | `true` | Report the requests your app answers, as totals per route, about once a minute. Ignored routes: `requests.ignore` in the config file. |
+| `FAULTBOX_REQUESTS_SLOW_MS` | `1000` ms | Requests at least this slow are also kept as examples. |
+| `FAULTBOX_REQUESTS_SAMPLE_RATE` | `0.01` | Share of the other requests kept as examples, 0 to 1. |
 | `FAULTBOX_COMMANDS_ENABLED` | `true` | Report artisan command runs. Ignored commands: `commands.ignore` in the config file. |
 | `FAULTBOX_QUEUE_REPORT_ATTEMPTS` | `false` | |
 | `FAULTBOX_QUEUE_REPORT_JOB_EXCEPTIONS` | `false` | |
@@ -196,7 +211,7 @@ An error tracker must never become the outage. These are the package's guarantee
 
 ### No traffic unless there's something to report
 
-The package makes an HTTP call only when it has something to report: an exception, a message, a failed job, or a notification, email or artisan command run. Cache totals, the only busy signal, are pooled across processes and sent at most about once a minute per server. A request that throws nothing, sends nothing and only reads the cache makes **no network call**. Nothing is ever sent per query or per cache operation, so a misconfigured DSN can't slow down healthy traffic, and every send happens after the response.
+The package makes an HTTP call only when it has something to report: an exception, a message, a failed job, or a notification, email or artisan command run. The busy signals (cache use, outgoing calls and the requests themselves) are pooled across processes and sent about once a minute per server. In between, a request that throws nothing and sends nothing makes **no network call**. Nothing is ever sent per request, per query or per cache operation, so a misconfigured DSN can't slow down healthy traffic, and every send happens after the response.
 
 ### Your users never wait for it
 

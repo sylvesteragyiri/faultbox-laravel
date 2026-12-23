@@ -42,6 +42,9 @@ class ServerContractTest extends TestCase
             'faultbox.outgoing.enabled' => true,
             'faultbox.outgoing.interval' => 0,
             'faultbox.outgoing.slow_ms' => 0, // every call is a sample
+            'faultbox.requests.enabled' => true,
+            'faultbox.requests.interval' => 0,
+            'faultbox.requests.sample_rate' => 1, // every request is an example
             'faultbox.octane.path' => sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'faultbox-octane-e2e-' . getmypid(),
             'cache.default' => 'array',
         ];
@@ -207,6 +210,24 @@ class ServerContractTest extends TestCase
 
         $response = $this->client()->sendNow(Client::TELEMETRY_PATH, $batches[0]);
         $this->assertSame(202, $response->status, "outgoing: {$response->status} {$response->body}");
+    }
+
+    public function test_requests_are_accepted(): void
+    {
+        $this->client()->setDeferred(true);
+        Route::get('/orders/{order}/{tab?}', fn () => 'ok');
+        Route::domain('{tenant}.example.com')->post('/käse/@{name}', fn () => abort(503));
+        $kernel = $this->app->make(\Illuminate\Contracts\Http\Kernel::class);
+        foreach ([['GET', '/orders/991?token=abc'], ['POST', 'http://acme.example.com/k%C3%A4se/@jane'], ['GET', '/wp-login.php']] as [$method, $url]) {
+            $kernel->handle(\Illuminate\Http\Request::create($url, $method));
+        }
+        $batches = array_values(array_filter($this->client()->telemetryBatches(), fn (array $b) => isset($b['requests'])));
+        $this->assertCount(1, $batches);
+        $this->assertSame(['/orders/{order}/{tab?}', '{tenant}.example.com/käse/@{name}', '(not found)'], array_column($batches[0]['requests'], 'route'));
+        $this->assertCount(3, $batches[0]['request_samples']);
+
+        $response = $this->client()->sendNow(Client::TELEMETRY_PATH, $batches[0]);
+        $this->assertSame(202, $response->status, "requests: {$response->status} {$response->body}");
     }
 
     public function test_octane_reports_are_accepted(): void

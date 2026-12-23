@@ -31,6 +31,9 @@ final class OutgoingMonitor
     /** Upper bounds (ms) of the duration buckets; one more holds the rest. The server's JobBucketBounds. */
     private const BUCKETS = [10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10_000, 30_000, 60_000, 300_000];
 
+    /** @internal shared with RequestMonitor */
+    public const BUCKET_COUNT = 14;
+
     /** Seconds per period. */
     private const PERIOD = 300;
 
@@ -134,7 +137,7 @@ final class OutgoingMonitor
         $ms = max(0, $ms ?? ($started === null ? 0 : intdiv((int) (hrtime(true) - $started), 1_000_000)));
         $now = ($this->clock)();
 
-        $buckets = array_fill(0, count(self::BUCKETS) + 1, 0);
+        $buckets = array_fill(0, self::BUCKET_COUNT, 0);
         $buckets[self::bucket($ms)] = 1;
         $total = ['host' => $host, 'period' => intdiv((int) $now, self::PERIOD) * self::PERIOD]
             + array_fill_keys(self::OUTCOMES, 0) + ['total_ms' => $ms, 'max_ms' => $ms, 'buckets' => $buckets];

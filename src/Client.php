@@ -32,6 +32,11 @@ class Client
     /** Octane items per list in one batch, which keeps it well under the server's size limit. */
     private const MAX_WORKERS = 200;
 
+    /** Routes in one batch, and their size: the server takes 256 KB in all. */
+    private const MAX_ROUTES = 250;
+
+    private const MAX_ROUTE_BYTES = 120 << 10;
+
     /** @var list<array{path: string, payload: array}> */
     private array $buffer = [];
 
@@ -92,6 +97,17 @@ class Client
 
     private int $droppedOutgoing = 0;
 
+    /** Counts the requests the app answers; null when request monitoring is off. */
+    private ?RequestMonitor $requests = null;
+
+    /** Pools noted requests across processes. */
+    private ?Support\RequestPool $requestPool = null;
+
+    private int $droppedRequests = 0;
+
+    /** Whether this process has answered a request without Octane before. */
+    private bool $answered = false;
+
     /** Records queue job runs; null when job-run monitoring is off. */
     private ?JobRunMonitor $jobRuns = null;
 
@@ -100,7 +116,7 @@ class Client
 
     private ?Support\OctaneStore $octaneStore = null;
 
-    /** Set during flushAll(): send buffered job runs even if they aren't due. */
+    /** Set during flushAll(): send buffered job runs, and pool noted requests, even if they aren't due. */
     private bool $forceJobRuns = false;
 
     public function __construct(
@@ -238,7 +254,7 @@ class Client
      * Delivery health in this process: whether the circuit breaker is open,
      * until when, and how many events were dropped to protect the app.
      *
-     * @return array{breaker_open: bool, paused_until: ?float, dropped_by_breaker: int, dropped_by_budget: int, dropped_notifications: int, dropped_mails: int, dropped_commands: int, dropped_cache: int, dropped_job_runs: int, dropped_outgoing: int}
+     * @return array{breaker_open: bool, paused_until: ?float, dropped_by_breaker: int, dropped_by_budget: int, dropped_notifications: int, dropped_mails: int, dropped_commands: int, dropped_cache: int, dropped_job_runs: int, dropped_outgoing: int, dropped_requests: int}
      */
     public function stats(): array
     {
@@ -253,6 +269,7 @@ class Client
             'dropped_cache' => $this->droppedCache,
             'dropped_job_runs' => $this->jobRuns?->dropped() ?? 0,
             'dropped_outgoing' => $this->droppedOutgoing,
+            'dropped_requests' => $this->droppedRequests,
         ];
     }
 
@@ -298,6 +315,35 @@ class Client
     public function outgoing(): ?OutgoingMonitor
     {
         return $this->outgoing;
+    }
+
+    /** @internal The request monitor, or null when request monitoring is off. */
+    public function requests(): ?RequestMonitor
+    {
+        return $this->requests;
+    }
+
+    /** @internal The app has a response to a request. */
+    public function requestHandled(Request $request, int $status): void
+    {
+        $this->requests?->handled($request, $status, $this->requestStart(...));
+    }
+
+    /**
+     * When the current request started, outside Octane. LARAVEL_START is
+     * when the process did, so it's only right for its first request.
+     */
+    private function requestStart(): float
+    {
+        $first = ! $this->answered;
+        $this->answered = true;
+        if ($first && defined('LARAVEL_START') && ! $this->app->runningInConsole()) {
+            return (float) LARAVEL_START;
+        }
+        $kernel = $this->app->make(\Illuminate\Contracts\Http\Kernel::class);
+        $started = method_exists($kernel, 'requestStartedAt') ? $kernel->requestStartedAt() : null;
+
+        return $started === null ? ($this->clock)() : (float) $started->format('U.u');
     }
 
     /** @internal The Octane worker monitor, or null when Octane monitoring is off. */
@@ -369,8 +415,8 @@ class Client
     /**
      * @internal Settles the monitors and returns the telemetry batches to
      * send: usually one, more only when a list passes the server's limit.
-     * Cache and outgoing-call totals are pooled across processes and only
-     * included when their pool is due; job runs are included when due (JobRunMonitor::drainDue).
+     * Cache, outgoing-call and request totals are pooled across processes and
+     * only included when their pool is due; job runs are included when due (JobRunMonitor::drainDue).
      *
      * @return list<array>
      */
@@ -387,9 +433,6 @@ class Client
             'outgoing_samples' => array_chunk($outgoingSamples, self::MAX_PER_LIST),
         ];
         $count = max(array_map('count', $lists));
-        if ($count === 0) {
-            return [];
-        }
         $batches = [];
         for ($i = 0; $i < $count; $i++) {
             $batch = $this->batch();
@@ -401,7 +444,58 @@ class Client
             $batches[] = $batch;
         }
 
+        return [...$batches, ...$this->requestBatches($forceJobRuns || $this->forceJobRuns)];
+    }
+
+    /**
+     * Request totals and examples, in batches of their own: a full list of
+     * routes takes up half the server's size limit.
+     *
+     * @return list<array>
+     */
+    private function requestBatches(bool $force): array
+    {
+        $notes = $this->requests?->drain($force) ?? [];
+        if ($notes === [] || $this->requestPool === null) {
+            return [];
+        }
+        $now = ($this->clock)();
+        try {
+            [$routes, $minutes, $samples] = RequestMonitor::items($this->requestPool->add($notes, $now), $now);
+        } catch (\RuntimeException) {
+            $this->droppedRequests += count($notes);
+
+            return [];
+        }
+        $lists = [
+            'requests' => self::chunkBySize($routes, self::MAX_ROUTES, self::MAX_ROUTE_BYTES),
+            'request_minutes' => array_chunk($minutes, self::MAX_PER_LIST),
+            'request_samples' => array_chunk($samples, self::MAX_PER_LIST),
+        ];
+        $batches = [];
+        for ($i = 0, $count = max(array_map('count', $lists)); $i < $count; $i++) {
+            $batches[] = $this->batch() + array_filter(array_map(static fn (array $chunks) => $chunks[$i] ?? [], $lists));
+        }
+
         return $batches;
+    }
+
+    /** Splits a list into chunks of at most $max items and about $bytes of JSON. */
+    private static function chunkBySize(array $items, int $max, int $bytes): array
+    {
+        $chunks = $chunk = [];
+        $size = 0;
+        foreach ($items as $item) {
+            $length = strlen((string) json_encode($item, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)) + 1;
+            if ($chunk !== [] && (count($chunk) >= $max || $size + $length > $bytes)) {
+                $chunks[] = $chunk;
+                [$chunk, $size] = [[], 0];
+            }
+            $chunk[] = $item;
+            $size += $length;
+        }
+
+        return $chunk === [] ? $chunks : [...$chunks, $chunk];
     }
 
     private function startMonitors(): void
@@ -438,6 +532,18 @@ class Client
             : null;
         $this->outgoingPool = $this->outgoing === null ? null
             : new Support\OutgoingPool($this->poolPath('outgoing'), (float) ($outgoing['interval'] ?? 60));
+        $requests = $config['requests'] ?? [];
+        $this->requests = ($requests['enabled'] ?? true)
+            ? new RequestMonitor(
+                max(0, (int) ($requests['slow_ms'] ?? 1000)),
+                (float) ($requests['sample_rate'] ?? 0.01),
+                array_values(array_filter((array) ($requests['ignore'] ?? RequestMonitor::DEFAULT_IGNORE), 'is_string')),
+                fn (): float => ($this->clock)(),
+                fn (): ?string => $this->events->currentCorrelationId(),
+            )
+            : null;
+        $this->requestPool = $this->requests === null ? null
+            : new Support\RequestPool($this->poolPath('requests'), (float) ($requests['interval'] ?? 60));
         $octane = $config['octane'] ?? [];
         // Without Octane there are no workers to follow or report.
         $this->octaneStore = ($octane['enabled'] ?? true) && class_exists('Laravel\Octane\Events\WorkerStarting')
@@ -584,6 +690,7 @@ class Client
             $this->events->restore($this->bootState);
             $this->events->useScope($sandbox, $request);
             $this->deferred = true;
+            $this->requests?->started();
         });
     }
 
@@ -591,6 +698,7 @@ class Client
     public function endOctaneRequest(): void
     {
         $this->guard(function () {
+            $this->requests?->ended();
             $this->flush();
             if ($this->bootState !== null) {
                 $this->events->restore($this->bootState);

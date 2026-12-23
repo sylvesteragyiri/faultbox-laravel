@@ -76,6 +76,7 @@ class FaultboxServiceProvider extends ServiceProvider
         $this->registerCommandMonitoring();
         $this->registerCacheMonitoring();
         $this->registerOutgoingMonitoring();
+        $this->registerRequestMonitoring();
         $this->registerOctaneMonitoring(); // first, so a request's duration leaves out sending its events
         $this->registerOctane();
 
@@ -112,6 +113,7 @@ class FaultboxServiceProvider extends ServiceProvider
             ($event->request ?? null) instanceof Request ? $event->request : null,
         )));
         $events->listen(self::OCTANE_REQUEST_TERMINATED, fn () => self::safely(fn () => $this->app->make(Client::class)->endOctaneRequest()));
+        $events->listen('Laravel\Octane\Events\WorkerStopping', fn () => self::safely(fn () => $this->app->make(Client::class)->flushAll()));
     }
 
     /**
@@ -238,6 +240,21 @@ class FaultboxServiceProvider extends ServiceProvider
         ));
         $events->listen('Illuminate\Http\Client\Events\ConnectionFailed', fn ($e) => self::safely(
             fn () => $monitor()?->failed($e->request, $e->exception)
+        ));
+    }
+
+    /**
+     * The requests the app answers, counted per route. RequestHandled fires
+     * once the response is ready, also under Octane and for requests turned
+     * away before routing (maintenance mode, too large a body).
+     */
+    private function registerRequestMonitoring(): void
+    {
+        if (! $this->app['config']->get('faultbox.requests.enabled', true)) {
+            return;
+        }
+        $this->app->make('events')->listen('Illuminate\Foundation\Http\Events\RequestHandled', fn ($e) => self::safely(
+            fn () => $this->app->make(Client::class)->requestHandled($e->request, (int) $e->response->getStatusCode())
         ));
     }
 

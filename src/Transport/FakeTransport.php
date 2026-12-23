@@ -96,6 +96,24 @@ final class FakeTransport implements Transport
         return $this->telemetryItems('outgoing_samples');
     }
 
+    /** @return list<array> request totals per route and hour, across batches */
+    public function requests(): array
+    {
+        return $this->telemetryItems('requests');
+    }
+
+    /** @return list<array> request totals per minute for the whole app, across batches */
+    public function requestMinutes(): array
+    {
+        return $this->telemetryItems('request_minutes');
+    }
+
+    /** @return list<array> example requests, across batches */
+    public function requestSamples(): array
+    {
+        return $this->telemetryItems('request_samples');
+    }
+
     /** @return list<array> the Octane reports of faultbox:flush */
     public function octane(): array
     {

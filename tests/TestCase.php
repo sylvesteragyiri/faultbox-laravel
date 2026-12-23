@@ -23,6 +23,8 @@ abstract class TestCase extends Orchestra
         'faultbox.cache.enabled' => false,
         // And the outgoing pool; OutgoingMonitorTest turns it on.
         'faultbox.outgoing.enabled' => false,
+        // And the request pool; RequestMonitorTest turns it on.
+        'faultbox.requests.enabled' => false,
     ];
 
     protected function getPackageProviders($app): array

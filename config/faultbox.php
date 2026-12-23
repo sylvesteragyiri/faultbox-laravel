@@ -180,6 +180,29 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Requests
+    |--------------------------------------------------------------------------
+    |
+    | Every request the app answers is counted per route: how many, how they
+    | ended and how long they took, sent as totals about once a minute. A few
+    | are also kept as examples: failed ones (5xx), those slower than `slow_ms`
+    | and a random `sample_rate` of the rest. Only the method, route pattern
+    | (/bookings/{id}), status and duration are sent: never URLs, parameters,
+    | headers, bodies or users.
+    |
+    | Routes matching `ignore`, by URI or name, aren't counted; * is a wildcard.
+    |
+    */
+
+    'requests' => [
+        'enabled' => env('FAULTBOX_REQUESTS_ENABLED', true),
+        'slow_ms' => (int) env('FAULTBOX_REQUESTS_SLOW_MS', 1000),
+        'sample_rate' => (float) env('FAULTBOX_REQUESTS_SAMPLE_RATE', 0.01), // 0 to 1
+        'ignore' => ['/up'], // Laravel's health check
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | Octane runtime health
     |--------------------------------------------------------------------------
     |
