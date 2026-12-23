@@ -9,6 +9,7 @@ use Faultbox\Laravel\Transport\Transport;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Http\Request;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 /**
  * The Faultbox client. Everything public here is safe to call anywhere: it
@@ -27,6 +28,9 @@ class Client
 
     /** The server's limit per list in one telemetry batch. */
     private const MAX_PER_LIST = 500;
+
+    /** Octane items per list in one batch, which keeps it well under the server's size limit. */
+    private const MAX_WORKERS = 200;
 
     /** @var list<array{path: string, payload: array}> */
     private array $buffer = [];
@@ -90,6 +94,11 @@ class Client
 
     /** Records queue job runs; null when job-run monitoring is off. */
     private ?JobRunMonitor $jobRuns = null;
+
+    /** Follows this Octane worker; null when Octane monitoring is off. */
+    private ?OctaneMonitor $octane = null;
+
+    private ?Support\OctaneStore $octaneStore = null;
 
     /** Set during flushAll(): send buffered job runs even if they aren't due. */
     private bool $forceJobRuns = false;
@@ -291,6 +300,72 @@ class Client
         return $this->outgoing;
     }
 
+    /** @internal The Octane worker monitor, or null when Octane monitoring is off. */
+    public function octane(): ?OctaneMonitor
+    {
+        return $this->octane;
+    }
+
+    /**
+     * @internal Sends one report about every Octane worker (faultbox:flush).
+     * Returns how many workers it covers, or null when monitoring is off.
+     */
+    public function reportOctane(): ?int
+    {
+        if ($this->octaneStore === null) {
+            return null;
+        }
+
+        return $this->guard(function (): int {
+            $watchdog = new OctaneWatchdog($this->octaneStore);
+            $report = $watchdog->report(($this->clock)());
+            if ($report === null) {
+                return 0;
+            }
+            $delivered = true;
+            $count = max(1, ...array_map(static fn (array $list) => (int) ceil(count($list) / self::MAX_WORKERS), array_values($report)));
+            for ($i = 0; $i < $count; $i++) {
+                $part = array_filter(array_map(static fn (array $list) => array_slice($list, $i * self::MAX_WORKERS, self::MAX_WORKERS), $report));
+                $this->deliver(self::TELEMETRY_PATH, $this->batch() + ['octane' => $part]);
+                $status = $this->lastResponse?->status ?? 0;
+                // A refused report would be refused again, so it isn't repeated.
+                $delivered = $delivered && ($this->lastResponse?->accepted() || ($status >= 400 && $status < 500 && $status !== 429));
+            }
+            if ($delivered) {
+                $watchdog->delivered();
+            }
+
+            return count($report['workers']);
+        }) ?? 0;
+    }
+
+    /**
+     * A server-sent events response that ends by itself: it sends heartbeats,
+     * notices when the browser has gone, and stops after its lifetime (the
+     * browser reconnects). $poll returns the next message (a string, or an
+     * array sent as JSON), null when there is none yet, or false to end.
+     *
+     *     return Faultbox::stream(fn () => $feed->next(), lifetime: 120);
+     *
+     * @param callable(): (string|array|false|null) $poll
+     * @param float $interval seconds between polls while there is no message
+     * @param float $heartbeat seconds without a message before a heartbeat
+     * @param float $lifetime seconds before the stream ends; 0 for no limit
+     */
+    public function stream(callable $poll, float $interval = 1.0, float $heartbeat = 15.0, float $lifetime = 300.0): StreamedResponse
+    {
+        return EventStream::response($poll, fn (string $reason) => $this->octane?->streamEnded($reason), $interval, $heartbeat, $lifetime);
+    }
+
+    /** What every telemetry batch starts with. */
+    private function batch(): array
+    {
+        $batch = ['batch_id' => Support\Uuid::v7(), 'environment' => $this->events->batchEnvironment()];
+        $release = $this->events->batchRelease();
+
+        return $release === '' ? $batch : $batch + ['release' => $release];
+    }
+
     /**
      * @internal Settles the monitors and returns the telemetry batches to
      * send: usually one, more only when a list passes the server's limit.
@@ -315,14 +390,9 @@ class Client
         if ($count === 0) {
             return [];
         }
-        $environment = $this->events->batchEnvironment();
-        $release = $this->events->batchRelease();
         $batches = [];
         for ($i = 0; $i < $count; $i++) {
-            $batch = ['batch_id' => Support\Uuid::v7(), 'environment' => $environment];
-            if ($release !== '') {
-                $batch['release'] = $release;
-            }
+            $batch = $this->batch();
             foreach ($lists as $name => $chunks) {
                 if (isset($chunks[$i])) {
                     $batch[$name] = $chunks[$i];
@@ -368,6 +438,35 @@ class Client
             : null;
         $this->outgoingPool = $this->outgoing === null ? null
             : new Support\OutgoingPool($this->poolPath('outgoing'), (float) ($outgoing['interval'] ?? 60));
+        $octane = $config['octane'] ?? [];
+        // Without Octane there are no workers to follow or report.
+        $this->octaneStore = ($octane['enabled'] ?? true) && class_exists('Laravel\Octane\Events\WorkerStarting')
+            ? $this->makeOctaneStore($octane)
+            : null;
+        $this->octane = $this->octaneStore === null ? null : new OctaneMonitor(
+            $this->octaneStore,
+            max(1.0, (float) ($octane['stuck_after'] ?? 30)),
+            (array) ($octane['thresholds'] ?? []),
+            (bool) ($config['send_user_id'] ?? true),
+            fn (): float => ($this->clock)(),
+        );
+    }
+
+    private function makeOctaneStore(array $octane): Support\OctaneStore
+    {
+        $store = (string) ($octane['store'] ?? '');
+        if ($store !== '') {
+            return new Support\CacheOctaneStore($this->app->make('cache')->store($store)->getStore(), 'faultbox:octane:' . $this->shareKey() . ':');
+        }
+        $path = (string) ($octane['path'] ?? '');
+
+        return new Support\FileOctaneStore($path !== '' ? $path : Support\FileOctaneStore::defaultDirectory($this->shareKey()));
+    }
+
+    /** What processes that report to the same project and environment have in common. */
+    private function shareKey(): string
+    {
+        return md5(($this->config['dsn'] ?? '') . "\0" . ($this->config['api_key'] ?? '') . "\0" . $this->events->batchEnvironment());
     }
 
     private function poolPath(string $kind): string
@@ -376,7 +475,7 @@ class Client
 
         return is_string($path) && $path !== ''
             ? $path
-            : Support\FilePool::defaultPath($kind, md5(($this->config['dsn'] ?? '') . "\0" . ($this->config['api_key'] ?? '') . "\0" . $this->events->batchEnvironment()));
+            : Support\FilePool::defaultPath($kind, $this->shareKey());
     }
 
     /** Cache totals to send now: the pool's contents when it's due. */

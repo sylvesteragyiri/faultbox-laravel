@@ -2,6 +2,7 @@
 
 namespace Faultbox\Laravel;
 
+use Faultbox\Laravel\Console\FlushCommand;
 use Faultbox\Laravel\Console\TestCommand;
 use Faultbox\Laravel\Support\BreakerStores;
 use Faultbox\Laravel\Support\CircuitBreaker;
@@ -9,6 +10,7 @@ use Faultbox\Laravel\Support\Sanitizer;
 use Faultbox\Laravel\Transport\HttpTransport;
 use Faultbox\Laravel\Transport\Response;
 use Faultbox\Laravel\Transport\Transport;
+use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Http\Request;
@@ -64,7 +66,7 @@ class FaultboxServiceProvider extends ServiceProvider
     {
         if ($this->app->runningInConsole()) {
             $this->publishes([__DIR__ . '/../config/faultbox.php' => $this->app->configPath('faultbox.php')], 'faultbox-config');
-            $this->commands([TestCommand::class]);
+            $this->commands([TestCommand::class, FlushCommand::class]);
         }
 
         $this->registerExceptionReporting();
@@ -74,6 +76,7 @@ class FaultboxServiceProvider extends ServiceProvider
         $this->registerCommandMonitoring();
         $this->registerCacheMonitoring();
         $this->registerOutgoingMonitoring();
+        $this->registerOctaneMonitoring(); // first, so a request's duration leaves out sending its events
         $this->registerOctane();
 
         // Web requests buffer events; send them once the response is out.
@@ -82,6 +85,7 @@ class FaultboxServiceProvider extends ServiceProvider
         register_shutdown_function(function () {
             self::safely(function () {
                 if ($this->app->resolved(Client::class)) {
+                    $this->app->make(Client::class)->octane()?->shutdown(error_get_last());
                     $this->app->make(QueueMonitor::class)->flushPending();
                     $this->app->make(Client::class)->flushAll();
                 }
@@ -108,6 +112,48 @@ class FaultboxServiceProvider extends ServiceProvider
             ($event->request ?? null) instanceof Request ? $event->request : null,
         )));
         $events->listen(self::OCTANE_REQUEST_TERMINATED, fn () => self::safely(fn () => $this->app->make(Client::class)->endOctaneRequest()));
+    }
+
+    /**
+     * Octane runtime health: each worker keeps a record of what it's doing,
+     * and the scheduled faultbox:flush reports on all of them once a minute.
+     * FrankenPHP only for now.
+     */
+    private function registerOctaneMonitoring(): void
+    {
+        $config = $this->app['config'];
+        if (! $config->get('faultbox.octane.enabled', true) || ! class_exists(self::OCTANE_WORKER_STARTING)) {
+            return;
+        }
+        if ($this->app->runningInConsole()) {
+            $this->callAfterResolving(Schedule::class, function (Schedule $schedule) use ($config) {
+                if (! $this->app->make(Client::class)->isEnabled()) {
+                    return;
+                }
+                $flush = $schedule->command('faultbox:flush')->everyMinute();
+                if ($config->get('faultbox.octane.store')) {
+                    $flush->onOneServer(); // the workers of every server are in the shared store
+                }
+            });
+        }
+        if (! function_exists('frankenphp_handle_request')) {
+            return;
+        }
+        $events = $this->app->make('events');
+        $monitor = fn () => $this->app->make(Client::class)->octane();
+        foreach ([
+            self::OCTANE_WORKER_STARTING => fn () => $monitor()?->workerStarting(),
+            self::OCTANE_REQUEST_RECEIVED => fn ($e) => $monitor()?->requestReceived(($e->request ?? null) instanceof Request ? $e->request : null),
+            'Illuminate\Routing\Events\RouteMatched' => fn ($e) => $monitor()?->routeMatched($e->route->uri(), $e->route->getName()),
+            'Illuminate\Auth\Events\Authenticated' => fn ($e) => $monitor()?->authenticated($e->user->getAuthIdentifier()),
+            'Laravel\Octane\Events\RequestHandled' => fn ($e) => $monitor()?->requestHandled($e->response ?? null),
+            self::OCTANE_REQUEST_TERMINATED => fn () => $monitor()?->requestEnded(),
+            // An exception while a response is streamed: RequestTerminated never comes.
+            'Laravel\Octane\Events\WorkerErrorOccurred' => fn () => $monitor()?->requestEnded(error: true),
+            'Laravel\Octane\Events\WorkerStopping' => fn () => $monitor()?->workerStopping(),
+        ] as $event => $listener) {
+            $events->listen($event, static fn ($e) => self::safely(static fn () => $listener($e)));
+        }
     }
 
     /**
@@ -223,6 +269,8 @@ class FaultboxServiceProvider extends ServiceProvider
             // Never break the app because reporting failed.
         }
     }
+
+    private const OCTANE_WORKER_STARTING = 'Laravel\Octane\Events\WorkerStarting';
 
     private const OCTANE_REQUEST_RECEIVED = 'Laravel\Octane\Events\RequestReceived';
 

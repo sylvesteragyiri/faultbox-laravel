@@ -25,3 +25,39 @@ if (! class_exists(RequestTerminated::class)) {
         }
     }
 }
+
+if (! class_exists(RequestHandled::class)) {
+    class RequestHandled
+    {
+        public function __construct(public $sandbox, public Request $request, public $response)
+        {
+        }
+    }
+}
+
+if (! class_exists(WorkerStarting::class)) {
+    class WorkerStarting
+    {
+        public function __construct(public $app)
+        {
+        }
+    }
+}
+
+if (! class_exists(WorkerStopping::class)) {
+    class WorkerStopping
+    {
+        public function __construct(public $app)
+        {
+        }
+    }
+}
+
+if (! class_exists(WorkerErrorOccurred::class)) {
+    class WorkerErrorOccurred
+    {
+        public function __construct(public \Throwable $exception, public $sandbox)
+        {
+        }
+    }
+}

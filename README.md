@@ -166,6 +166,10 @@ php artisan vendor:publish --tag=faultbox-config
 | `FAULTBOX_QUEUE_REPORT_JOB_EXCEPTIONS` | `false` | |
 | `FAULTBOX_JOB_RUNS_ENABLED` | `true` | Report every queue job attempt, successful ones included (needs `FAULTBOX_QUEUE_ENABLED`). |
 | `FAULTBOX_JOB_RUNS_INTERVAL` | `60` s | How often buffered job runs are sent; also every 500 runs and when the worker stops. |
+| `FAULTBOX_OCTANE_ENABLED` | `true` | Report the health of Octane workers on FrankenPHP. Needs the scheduler. |
+| `FAULTBOX_OCTANE_STORE` | none | Cache store the workers and the scheduler share, for several hosts or containers. Without it, files in the temp directory. |
+| `FAULTBOX_OCTANE_PATH` | temp directory | Directory for those files. |
+| `FAULTBOX_OCTANE_STUCK_AFTER` | `30` s | A request running longer is stuck. Per route: `octane.thresholds` in the config file. |
 
 The config file also sets:
 - `request_headers`, the header allowlist;
@@ -273,6 +277,33 @@ Octane is supported with no configuration. One Octane worker serves many request
 - **Sent after the response:** events are buffered during the request and delivered on `RequestTerminated`.
 
 After installing or upgrading, reload the workers with `php artisan octane:reload`.
+
+### Runtime health (FrankenPHP)
+
+On FrankenPHP, the package also reports what takes an Octane app down without an exception: stuck requests, streams that hold a worker after the browser has left, all workers being busy, memory leaks and crashed workers. They appear on Faultbox's **Octane** page, and an alert channel can report them. RoadRunner and Swoole aren't supported yet.
+
+**It needs Laravel's scheduler.** A stuck worker can't report on itself, so each worker writes down what it is doing, and `faultbox:flush` sends one report a minute. The package schedules that command; you only need `schedule:run` or `schedule:work` to be running, on every host.
+
+**Workers and scheduler in different containers, or several hosts:** they must see the same records. Name a shared cache store, such as `FAULTBOX_OCTANE_STORE=redis`; one host then reports for all. Without it, the records are files in the temp directory.
+
+**When a request counts as stuck:** after 30 seconds. Change it per route name or URI in `config/faultbox.php`; `0` is for routes that run long by design:
+
+```php
+'octane' => [
+    'stuck_after' => 30,
+    'thresholds' => ['reports.*' => 120, 'api/events' => 0],
+],
+```
+
+**Event streams that end by themselves:** PHP only notices that a browser has gone when it writes to it, so a stream that waits in silence keeps its worker for good. `Faultbox::stream()` sends heartbeats, stops when the browser has left, and ends after its lifetime; `EventSource` then reconnects.
+
+```php
+return Faultbox::stream(fn () => $feed->next(), lifetime: 120);
+```
+
+The callback returns the next message (a string, or an array sent as JSON), `null` when there is none yet, or `false` to end the stream.
+
+Only route patterns, methods, durations, memory, host names and user IDs are sent, never URLs, query strings or parameter values. A request writes its worker's record 3 to 5 times. In our test on Windows one write to a file took about 0.3 ms, so expect around 1 ms per request there. Turn it off with `FAULTBOX_OCTANE_ENABLED=false`.
 
 ## How events are sent
 

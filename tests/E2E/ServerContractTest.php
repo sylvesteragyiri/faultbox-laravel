@@ -2,14 +2,21 @@
 
 namespace Faultbox\Laravel\Tests\E2E;
 
+require_once __DIR__ . '/../Fixtures/OctaneEvents.php';
+require_once __DIR__ . '/../Fixtures/FrankenPhp.php';
+
 use Faultbox\Laravel\Client;
 use Faultbox\Laravel\Facades\Faultbox;
+use Faultbox\Laravel\OctaneMonitor;
 use Faultbox\Laravel\Tests\Fixtures\FailingJob;
 use Faultbox\Laravel\Tests\Fixtures\LocalHttpServer;
 use Faultbox\Laravel\Tests\Fixtures\ManualFailJob;
 use Faultbox\Laravel\Tests\TestCase;
+use Illuminate\Routing\Events\RouteMatched;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Route;
+use Laravel\Octane\Events as Octane;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 /**
  * Sends real events to a running Faultbox server and checks that each one is
@@ -35,6 +42,7 @@ class ServerContractTest extends TestCase
             'faultbox.outgoing.enabled' => true,
             'faultbox.outgoing.interval' => 0,
             'faultbox.outgoing.slow_ms' => 0, // every call is a sample
+            'faultbox.octane.path' => sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'faultbox-octane-e2e-' . getmypid(),
             'cache.default' => 'array',
         ];
         parent::setUp();
@@ -199,6 +207,43 @@ class ServerContractTest extends TestCase
 
         $response = $this->client()->sendNow(Client::TELEMETRY_PATH, $batches[0]);
         $this->assertSame(202, $response->status, "outgoing: {$response->status} {$response->body}");
+    }
+
+    public function test_octane_reports_are_accepted(): void
+    {
+        $now = microtime(true) - 300;
+        $client = $this->client();
+        $client->setClock(function () use (&$now): float {
+            return $now;
+        });
+        $request = function (string $uri, mixed $response = null): void {
+            $request = \Illuminate\Http\Request::create('https://shop.test/orders/991?token=abc');
+            $this->app['events']->dispatch(new Octane\RequestReceived($this->app, $this->app, $request));
+            $this->app['events']->dispatch(new RouteMatched(new \Illuminate\Routing\Route('GET', $uri, fn () => 'ok'), $request));
+            if ($response !== null) {
+                $this->app['events']->dispatch(new Octane\RequestHandled($this->app, $request, $response));
+            }
+        };
+        $flush = function (): void {
+            $this->artisan('faultbox:flush')->assertSuccessful();
+            $this->assertAccepted('Octane report');
+        };
+
+        try {
+            // Idle, a stuck stream, then a crash: every shape the server validates.
+            $this->app['events']->dispatch(new Octane\WorkerStarting($this->app));
+            $flush();
+            $request('posts/{post:slug}/{page?}', new StreamedResponse(fn () => null));
+            $now += 40;
+            $flush();
+            $client->octane()->streamEnded(OctaneMonitor::CLIENT_GONE);
+            $this->app['events']->dispatch(new Octane\RequestTerminated($this->app, $this->app, new \Illuminate\Http\Request(), new StreamedResponse(fn () => null)));
+            $request('käse/@{name}');
+            $client->octane()->shutdown(['type' => E_ERROR, 'message' => 'Allowed memory size of 1 bytes exhausted']);
+            $flush();
+        } finally {
+            (new \Illuminate\Filesystem\Filesystem())->deleteDirectory($this->app['config']->get('faultbox.octane.path'));
+        }
     }
 
     public function test_wrong_key_is_rejected_without_throwing(): void

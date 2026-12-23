@@ -178,6 +178,37 @@ return [
         'group' => [],
     ],
 
+    /*
+    |--------------------------------------------------------------------------
+    | Octane runtime health
+    |--------------------------------------------------------------------------
+    |
+    | For Laravel Octane on FrankenPHP: requests that are still running after
+    | `stuck_after` seconds, how many workers are busy, each worker's memory,
+    | and workers that crash. Does nothing when Octane isn't installed. Only
+    | the method, route pattern and user ID are sent (`send_user_id` below).
+    |
+    | The package schedules `faultbox:flush` every minute to send it, so the
+    | app needs a running scheduler (`schedule:run` or `schedule:work`).
+    |
+    | `thresholds` sets the seconds for some routes, by name or URI; * is a
+    | wildcard. 0 is for routes that run long by design, such as server-sent
+    | events: ['reports.*' => 120, 'api/events' => 0].
+    |
+    | Workers leave their state in a temp directory (`path`), which the
+    | scheduler must share. When it runs on another machine or container, set
+    | `store` to a cache store both can reach, such as redis.
+    |
+    */
+
+    'octane' => [
+        'enabled' => env('FAULTBOX_OCTANE_ENABLED', true),
+        'store' => env('FAULTBOX_OCTANE_STORE'),
+        'path' => env('FAULTBOX_OCTANE_PATH'),
+        'stuck_after' => (float) env('FAULTBOX_OCTANE_STUCK_AFTER', 30), // seconds
+        'thresholds' => [],
+    ],
+
     'commands' => [
         'enabled' => env('FAULTBOX_COMMANDS_ENABLED', true),
         'ignore' => [

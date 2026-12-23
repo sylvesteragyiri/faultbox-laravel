@@ -22,4 +22,9 @@ final class Uuid
         return substr($hex, 0, 8) . '-' . substr($hex, 8, 4) . '-' . substr($hex, 12, 4) . '-'
             . substr($hex, 16, 4) . '-' . substr($hex, 20, 12);
     }
+
+    public static function valid(string $id): bool
+    {
+        return preg_match('/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/', $id) === 1;
+    }
 }

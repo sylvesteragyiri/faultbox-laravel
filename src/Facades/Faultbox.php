@@ -14,6 +14,7 @@ use Illuminate\Support\Facades\Facade;
  * @method static void clearContext()
  * @method static void flush()
  * @method static bool isEnabled()
+ * @method static \Symfony\Component\HttpFoundation\StreamedResponse stream(callable $poll, float $interval = 1.0, float $heartbeat = 15.0, float $lifetime = 300.0)
  * @method static FakeTransport fake(int|\Closure $respond = 202)
  *
  * @see Client

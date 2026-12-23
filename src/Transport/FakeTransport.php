@@ -96,6 +96,12 @@ final class FakeTransport implements Transport
         return $this->telemetryItems('outgoing_samples');
     }
 
+    /** @return list<array> the Octane reports of faultbox:flush */
+    public function octane(): array
+    {
+        return array_values(array_filter(array_column($this->telemetryBatches(), 'octane')));
+    }
+
     private function telemetryItems(string $list): array
     {
         return array_merge([], ...array_map(static fn (array $b) => $b[$list] ?? [], $this->telemetryBatches()));
