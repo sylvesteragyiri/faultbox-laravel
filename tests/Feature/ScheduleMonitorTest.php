@@ -197,7 +197,9 @@ class ScheduleMonitorTest extends TestCase
         $fake = $this->runSchedule();
         $this->assertSame([], $fake->scheduledRuns());
 
-        $task->skip(fn () => false); // with a condition of its own, a skip may be real
+        // With a condition of its own, a skip may be real. The condition has to stop the task
+        // itself: Laravel 12 fires no event when another server has the lock.
+        $task->skip(fn () => true);
         $this->assertSame(['skipped'], array_column($this->runSchedule()->scheduledRuns(), 'status'));
     }
 
