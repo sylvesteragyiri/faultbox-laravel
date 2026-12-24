@@ -70,7 +70,7 @@ class OctaneMonitorTest extends TestCase
         $this->app['events']->dispatch($event);
     }
 
-    private function receive(string $uri = 'orders/{order}', ?string $name = null, string $url = '/orders/991?token=abc', ?string $user = null): Request
+    private function receive(string $uri = 'orders/{order}', ?string $name = null, string $url = '/orders/order-991?token=s3cret', ?string $user = null): Request
     {
         $request = Request::create('https://shop.test' . $url);
         $this->dispatch(new RequestReceived($this->app, $this->app, $request));
@@ -140,7 +140,8 @@ class OctaneMonitorTest extends TestCase
         $this->assertArrayNotHasKey('requests', $this->report(), 'an ended request is reported once');
 
         $sent = json_encode($this->fake->octane());
-        foreach (['991', 'token', 'abc', 'jane@example.com', 'shop.test'] as $private) {
+        // None of these can turn up by chance in a memory size, a timestamp or a UUID.
+        foreach (['order-991', 'token', 's3cret', 'jane@example.com', 'shop.test'] as $private) {
             $this->assertStringNotContainsString($private, $sent);
         }
     }

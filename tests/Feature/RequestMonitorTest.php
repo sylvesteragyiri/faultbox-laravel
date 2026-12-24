@@ -104,7 +104,7 @@ class RequestMonitorTest extends TestCase
 
         // What identifies someone stays in the app.
         $sent = json_encode($fake->telemetryBatches());
-        foreach (['s3cret', '4242', 'acme', 'wp-login'] as $secret) {
+        foreach (['s3cret', '4242424242424242', 'acme', 'wp-login'] as $secret) {
             $this->assertStringNotContainsString($secret, $sent);
         }
         $this->assertSame(11, array_sum(array_map(fn (array $m) => array_sum(self::statuses($m)), $fake->requestMinutes())));

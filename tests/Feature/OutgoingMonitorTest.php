@@ -130,13 +130,13 @@ class OutgoingMonitorTest extends TestCase
             'https://hooks.example.com/bot123456:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw/sendMessage',
             'https://hooks.example.com/users/jane.doe%40example.com/QwErTyUiOpAsDfGhJk',
         ] as $url) {
-            rescue(fn () => Http::withToken('s3cret')->post($url, ['card' => '4242']), report: false);
+            rescue(fn () => Http::withToken('s3cret')->post($url, ['card' => '4242424242424242']), report: false);
         }
         $this->client()->flush();
 
         $this->assertSame(['/services/*/*/*', '/*/sendMessage', '/users/*/*'], array_column($fake->outgoingSamples(), 'path'));
         $json = (string) json_encode($fake->telemetryBatches());
-        foreach (['hunter2', 's3cret', 'frag', 'T024BE7LD', 'abcdefgh', '123456', 'AAHdq', 'jane', 'QwErTy', '4242', 'cURL'] as $secret) {
+        foreach (['hunter2', 's3cret', 'frag', 'T024BE7LD', 'abcdefgh', '123456', 'AAHdq', 'jane', 'QwErTy', '4242424242424242', 'cURL'] as $secret) {
             $this->assertStringNotContainsString($secret, $json);
         }
     }
