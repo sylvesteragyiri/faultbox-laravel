@@ -13,6 +13,7 @@ use Faultbox\Laravel\Tests\Fixtures\LocalHttpServer;
 use Faultbox\Laravel\Tests\Fixtures\ManualFailJob;
 use Faultbox\Laravel\Tests\TestCase;
 use Illuminate\Routing\Events\RouteMatched;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Route;
 use Laravel\Octane\Events as Octane;
@@ -45,6 +46,9 @@ class ServerContractTest extends TestCase
             'faultbox.requests.enabled' => true,
             'faultbox.requests.interval' => 0,
             'faultbox.requests.sample_rate' => 1, // every request is an example
+            'faultbox.queries.enabled' => true,
+            'faultbox.queries.interval' => 0,
+            'faultbox.queries.slow_ms' => 0, // every query is an example
             'faultbox.schedule.pool_path' => sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'faultbox-schedule-e2e-' . getmypid(),
             'faultbox.octane.path' => sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'faultbox-octane-e2e-' . getmypid(),
             'cache.default' => 'array',
@@ -204,7 +208,7 @@ class ServerContractTest extends TestCase
         $this->work();
         $this->work(); // FailingJob attempt 1: released
         $this->work(); // attempt 2: failed, also reported as a failed job
-        $batches = $this->client()->telemetryBatches(true);
+        $batches = array_values(array_filter($this->client()->telemetryBatches(true), fn (array $b) => isset($b['jobs'])));
         $this->assertCount(1, $batches);
         $this->assertSame(['succeeded', 'released', 'failed'], array_column($batches[0]['jobs'], 'outcome'));
 
@@ -252,6 +256,36 @@ class ServerContractTest extends TestCase
 
         $response = $this->client()->sendNow(Client::TELEMETRY_PATH, $batches[0]);
         $this->assertSame(202, $response->status, "requests: {$response->status} {$response->body}");
+    }
+
+    public function test_queries_are_accepted(): void
+    {
+        Route::get('/orders/{order}', function () {
+            for ($i = 0; $i < 12; $i++) {
+                DB::select("select ? as \"größe\", 'it''s hunter2' as b, 1.5 as c, $i as d", [$i]);
+            }
+        });
+        $this->client()->setDeferred(true);
+        $kernel = $this->app->make(\Illuminate\Contracts\Http\Kernel::class);
+        $kernel->handle(\Illuminate\Http\Request::create('/orders/991?token=abc'));
+        $this->client()->queries()->requestEnded();
+        // A job, a command and what is past the caps, on a read replica.
+        $monitor = $this->client()->queries();
+        foreach ([['jobStarting', 'App\Jobs\Import'], ['commandStarting', 'app:import'], ['commandStarting', 'no spaces allowed']] as [$start, $name]) {
+            $monitor->$start($of = new \stdClass(), $name);
+            $event = new \Illuminate\Database\Events\QueryExecuted('update "a" set b = 5', [], 20_000, DB::connection());
+            $event->connectionName = 'pgsql::read';
+            $monitor->record($event);
+            $monitor->ended($of);
+        }
+        $batches = array_values(array_filter($this->client()->telemetryBatches(true), fn (array $b) => isset($b['queries'])));
+        $this->assertCount(1, $batches);
+        $this->assertSame(['request', 'job', 'command', ''], array_column($batches[0]['query_sources'], 'kind'));
+        $this->assertSame(['slow', 'repeated'], array_values(array_unique(array_column($batches[0]['query_samples'], 'kind'))));
+        $this->assertStringNotContainsString('hunter2', json_encode($batches));
+
+        $response = $this->client()->sendNow(Client::TELEMETRY_PATH, $batches[0]);
+        $this->assertSame(202, $response->status, "queries: {$response->status} {$response->body}");
     }
 
     public function test_octane_reports_are_accepted(): void

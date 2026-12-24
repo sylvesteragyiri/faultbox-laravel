@@ -126,6 +126,30 @@ final class FakeTransport implements Transport
         return $this->telemetryItems('request_samples');
     }
 
+    /** @return list<array> query totals per statement and hour, across batches */
+    public function queries(): array
+    {
+        return $this->telemetryItems('queries');
+    }
+
+    /** @return list<array> query totals per connection and minute, across batches */
+    public function queryMinutes(): array
+    {
+        return $this->telemetryItems('query_minutes');
+    }
+
+    /** @return list<array> how many queries each route, job and command ran, across batches */
+    public function querySources(): array
+    {
+        return $this->telemetryItems('query_sources');
+    }
+
+    /** @return list<array> slow and repeated queries, across batches */
+    public function querySamples(): array
+    {
+        return $this->telemetryItems('query_samples');
+    }
+
     /** @return list<array> the Octane reports of faultbox:flush */
     public function octane(): array
     {

@@ -117,6 +117,18 @@ Every request your app answers is counted per route: how many, how they ended (1
 
 Turn it off with `FAULTBOX_REQUESTS_ENABLED=false`.
 
+## Database queries
+
+The queries of each request, job and command are counted per statement: how many, how long they took and on which connection. They're on Faultbox's **Queries** page, with how many each route, job and command runs.
+
+- **Private:** every value is replaced with `?` in your app: ``select * from `users` where `email` = ?``. Bindings are never read. What isn't recognizably SQL, such as MongoDB commands, is counted as `(other)`.
+- **Slow queries:** a few of those over 100 ms are kept as examples, with the file and line in your app that ran them.
+- **N+1:** so are `select`s that one request, job or command ran 10 times or more. Reading a table in chunks doesn't count.
+- **Cheap:** queries are only counted in memory while your code runs. The totals of all processes are pooled in a file in the temp directory and sent about once a minute, after a response or a job.
+- **Not counted:** queries outside a request, job or command (a worker looking for jobs, a scheduled closure), those of routes and commands ignored by `requests.ignore` and `commands.ignore`, and statements matching `queries.ignore`, by default Telescope's and Pulse's tables.
+
+Turn it off with `FAULTBOX_QUERIES_ENABLED=false`.
+
 ## Manual reporting and context
 
 ```php
@@ -189,6 +201,9 @@ php artisan vendor:publish --tag=faultbox-config
 | `FAULTBOX_REQUESTS_ENABLED` | `true` | Report the requests your app answers, as totals per route, about once a minute. Ignored routes: `requests.ignore` in the config file. |
 | `FAULTBOX_REQUESTS_SLOW_MS` | `1000` ms | Requests at least this slow are also kept as examples. |
 | `FAULTBOX_REQUESTS_SAMPLE_RATE` | `0.01` | Share of the other requests kept as examples, 0 to 1. |
+| `FAULTBOX_QUERIES_ENABLED` | `true` | Report database queries, as totals per statement without values, about once a minute. Ignored statements: `queries.ignore` in the config file. |
+| `FAULTBOX_QUERIES_SLOW_MS` | `100` ms | Queries at least this slow are also kept as examples. |
+| `FAULTBOX_QUERIES_REPEATED_AFTER` | `10` | How often one request, job or command must run a `select` for it to count as repeated (a possible N+1). |
 | `FAULTBOX_COMMANDS_ENABLED` | `true` | Report artisan command runs. Ignored commands: `commands.ignore` in the config file. |
 | `FAULTBOX_QUEUE_REPORT_ATTEMPTS` | `false` | |
 | `FAULTBOX_QUEUE_REPORT_JOB_EXCEPTIONS` | `false` | |
@@ -224,7 +239,7 @@ An error tracker must never become the outage. These are the package's guarantee
 
 ### No traffic unless there's something to report
 
-The package makes an HTTP call only when it has something to report: an exception, a message, a failed job, or a notification, email or artisan command run. The busy signals (cache use, outgoing calls and the requests themselves) are pooled across processes and sent about once a minute per server. In between, a request that throws nothing and sends nothing makes **no network call**. Nothing is ever sent per request, per query or per cache operation, so a misconfigured DSN can't slow down healthy traffic, and every send happens after the response.
+The package makes an HTTP call only when it has something to report: an exception, a message, a failed job, or a notification, email or artisan command run. The busy signals (cache use, outgoing calls, database queries and the requests themselves) are pooled across processes and sent about once a minute per server. In between, a request that throws nothing and sends nothing makes **no network call**. Nothing is ever sent per request, per query or per cache operation, so a misconfigured DSN can't slow down healthy traffic, and every send happens after the response.
 
 ### Your users never wait for it
 

@@ -46,7 +46,7 @@ final class CommandMonitor
 
     public function starting(string $command): void
     {
-        if ($command === '' || $this->ignored($command)) {
+        if ($command === '' || self::matches($this->ignore, $command)) {
             $this->running[] = null;
 
             return;
@@ -114,9 +114,10 @@ final class CommandMonitor
         return $this->dropped;
     }
 
-    private function ignored(string $command): bool
+    /** @internal Whether a command matches one of the patterns; * is a wildcard. */
+    public static function matches(array $patterns, string $command): bool
     {
-        foreach ($this->ignore as $pattern) {
+        foreach ($patterns as $pattern) {
             if (fnmatch($pattern, $command)) {
                 return true;
             }

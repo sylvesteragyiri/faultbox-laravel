@@ -196,8 +196,10 @@ final class JobRunMonitor
      * rather than Laravel's wrapper. Closures are all "Closure". Anything
      * that isn't a class name (a custom displayName() can return free text)
      * falls back to the job's class, so no free text is ever sent.
+     *
+     * @internal
      */
-    private static function jobName(Job $job, ?string $command): string
+    public static function jobName(Job $job, ?string $command): string
     {
         if ($command === 'Illuminate\Queue\CallQueuedClosure') {
             return 'Closure';

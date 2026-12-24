@@ -25,6 +25,8 @@ abstract class TestCase extends Orchestra
         'faultbox.outgoing.enabled' => false,
         // And the request pool; RequestMonitorTest turns it on.
         'faultbox.requests.enabled' => false,
+        // And the query pool; QueryMonitorTest turns it on.
+        'faultbox.queries.enabled' => false,
     ];
 
     protected function getPackageProviders($app): array

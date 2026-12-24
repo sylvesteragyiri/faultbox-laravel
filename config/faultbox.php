@@ -203,6 +203,30 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Queries
+    |--------------------------------------------------------------------------
+    |
+    | Database queries are counted per statement, with every value taken out
+    | in your app: "select * from users where id = ?". Bindings are never read
+    | or sent. Totals go out about once a minute, with a few examples of
+    | queries slower than `slow_ms` and of ones that a single request, job or
+    | command ran at least `repeated_after` times (a possible N+1), each with
+    | the file and line in your app that ran it.
+    |
+    | Statements matching `ignore` aren't counted; * is a wildcard. The
+    | `ignore` lists of requests and commands apply here too.
+    |
+    */
+
+    'queries' => [
+        'enabled' => env('FAULTBOX_QUERIES_ENABLED', true),
+        'slow_ms' => (int) env('FAULTBOX_QUERIES_SLOW_MS', 100),
+        'repeated_after' => (int) env('FAULTBOX_QUERIES_REPEATED_AFTER', 10),
+        'ignore' => ['*[`"]telescope_*', '*[`"]pulse_*'],
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | Octane runtime health
     |--------------------------------------------------------------------------
     |

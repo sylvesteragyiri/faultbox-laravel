@@ -85,24 +85,11 @@ final class RequestMonitor
      */
     public function handled(Request $request, int $status, \Closure $start): void
     {
-        $method = strtoupper($request->getMethod());
-        if ($method === 'OPTIONS') {
+        $route = self::route($request, $this->ignore);
+        if ($route === null) {
             return;
         }
-        $route = $request->route();
-        if (is_object($route)) {
-            if ($this->ignored($route->uri(), $route->getName())) {
-                return;
-            }
-            $pattern = self::pattern($route->getDomain(), $route->uri());
-        } else {
-            $pattern = self::NOT_FOUND;
-        }
-        $method = match (true) {
-            $pattern === self::NOT_FOUND, $pattern === self::OTHER => '',
-            $method === 'HEAD' => 'GET',
-            default => $method,
-        };
+        [$method, $pattern] = $route;
         $now = ($this->clock)();
         $ms = max(0, (int) round(($now - ($this->started ?? $start())) * 1000));
         $note = [round($now, 3), $method, $pattern, $status, $ms];
@@ -117,6 +104,35 @@ final class RequestMonitor
             array_push($note, $kind, is_string($id) ? mb_strcut($id, 0, 200) : '');
         }
         $this->notes[] = $note;
+    }
+
+    /**
+     * @internal A request's method and route pattern, or null when it isn't
+     * counted. The method is empty when the pattern isn't a route.
+     *
+     * @param  list<string>  $ignore route URIs or names; * is a wildcard
+     * @return array{0: string, 1: string}|null
+     */
+    public static function route(Request $request, array $ignore): ?array
+    {
+        $method = strtoupper($request->getMethod());
+        if ($method === 'OPTIONS') {
+            return null;
+        }
+        $route = $request->route();
+        if (! is_object($route)) {
+            return ['', self::NOT_FOUND];
+        }
+        if (self::ignored($ignore, $route->uri(), $route->getName())) {
+            return null;
+        }
+        $pattern = self::pattern($route->getDomain(), $route->uri());
+
+        return [match (true) {
+            $pattern === self::OTHER => '',
+            $method === 'HEAD' => 'GET',
+            default => $method,
+        }, $pattern];
     }
 
     /**
@@ -220,9 +236,9 @@ final class RequestMonitor
         $total['buckets'][OutgoingMonitor::bucket($ms)]++;
     }
 
-    private function ignored(string $uri, ?string $name): bool
+    private static function ignored(array $ignore, string $uri, ?string $name): bool
     {
-        foreach ($this->ignore as $pattern) {
+        foreach ($ignore as $pattern) {
             if (fnmatch(ltrim($pattern, '/'), ltrim($uri, '/'), FNM_NOESCAPE) || ($name !== null && fnmatch($pattern, $name, FNM_NOESCAPE))) {
                 return true;
             }

@@ -14,6 +14,7 @@ use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Http\Request;
+use Illuminate\Queue\Jobs\SyncJob;
 use Illuminate\Queue\Queue;
 use Illuminate\Queue\Events\JobExceptionOccurred;
 use Illuminate\Queue\Events\JobFailed;
@@ -70,6 +71,7 @@ class FaultboxServiceProvider extends ServiceProvider
         }
 
         $this->registerExceptionReporting();
+        $this->registerQueryMonitoring(); // first, so a job's queries go out when it ends
         $this->registerQueueMonitoring();
         $this->registerNotificationMonitoring();
         $this->registerMailMonitoring();
@@ -82,7 +84,11 @@ class FaultboxServiceProvider extends ServiceProvider
         $this->registerOctane();
 
         // Web requests buffer events; send them once the response is out.
-        $this->app->terminating(fn () => self::safely(fn () => $this->app->make(Client::class)->flush()));
+        $this->app->terminating(fn () => self::safely(function () {
+            $client = $this->app->make(Client::class);
+            $client->queries()?->requestEnded();
+            $client->flush();
+        }));
         // A fatal error can skip "terminating", so flush at shutdown too.
         register_shutdown_function(function () {
             self::safely(function () {
@@ -257,6 +263,39 @@ class FaultboxServiceProvider extends ServiceProvider
         $this->app->make('events')->listen('Illuminate\Foundation\Http\Events\RequestHandled', fn ($e) => self::safely(
             fn () => $this->app->make(Client::class)->requestHandled($e->request, (int) $e->response->getStatusCode())
         ));
+    }
+
+    /**
+     * Database queries, and which request, job or command runs them. Queries
+     * outside of those, such as a worker looking for jobs, aren't counted.
+     */
+    private function registerQueryMonitoring(): void
+    {
+        $config = $this->app['config'];
+        if (! $config->get('faultbox.queries.enabled', true)) {
+            return;
+        }
+        $events = $this->app->make('events');
+        $app = $this->app;
+        $monitor = static fn () => $app->make(Client::class)->queries();
+        $events->listen('Illuminate\Database\Events\QueryExecuted', static fn ($e) => self::safely(static fn () => $monitor()?->record($e)));
+        $events->listen('Illuminate\Foundation\Http\Events\RequestHandled', static fn ($e) => self::safely(static fn () => $monitor()?->requestHandled($e->request)));
+        $events->listen('Illuminate\Console\Events\CommandStarting', static fn ($e) => self::safely(static fn () => $monitor()?->commandStarting($e->input, (string) $e->command)));
+        $events->listen('Illuminate\Console\Events\CommandFinished', static fn ($e) => self::safely(static fn () => $monitor()?->ended($e->input)));
+
+        // A job on the sync queue is part of what dispatched it.
+        $events->listen(JobProcessing::class, static fn ($e) => $e->job instanceof SyncJob ? null : self::safely(static function () use ($monitor, $e) {
+            $class = $e->job->payload()['data']['commandName'] ?? null;
+            $monitor()?->jobStarting($e->job, JobRunMonitor::jobName($e->job, is_string($class) ? $class : null));
+        }));
+        $sends = (bool) $config->get('faultbox.queue.enabled', true); // QueueMonitor sends after each job
+        foreach ([JobProcessed::class, JobExceptionOccurred::class, JobTimedOut::class] as $event) {
+            $events->listen($event, static fn ($e) => self::safely(static function () use ($monitor, $app, $sends, $e) {
+                if ($monitor()?->ended($e->job) && ! $sends) {
+                    $app->make(Client::class)->flush();
+                }
+            }));
+        }
     }
 
     /** Artisan commands, scheduled ones included. */
