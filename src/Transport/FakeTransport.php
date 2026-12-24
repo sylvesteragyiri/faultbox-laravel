@@ -78,6 +78,18 @@ final class FakeTransport implements Transport
         return $this->telemetryItems('commands');
     }
 
+    /** @return list<array> every scheduled task run and skip, across batches */
+    public function scheduledRuns(): array
+    {
+        return $this->telemetryItems('scheduled_runs');
+    }
+
+    /** @return list<array> the schedule, as sent, across batches */
+    public function scheduledTasks(): array
+    {
+        return $this->telemetryItems('scheduled_tasks');
+    }
+
     /** @return list<array> cache totals per store and key pattern, across batches */
     public function cache(): array
     {

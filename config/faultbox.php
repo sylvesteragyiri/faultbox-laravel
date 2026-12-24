@@ -243,6 +243,25 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Scheduled tasks
+    |--------------------------------------------------------------------------
+    |
+    | Every run of every task on the app's schedule (commands, jobs, closures
+    | and shell commands) is shown under Scheduled tasks, with the ones that
+    | didn't run when they were due. A command's name is sent, never its
+    | arguments; closures are shown by description, so give them one.
+    |
+    | Tasks matching `ignore`, by name, aren't reported; * is a wildcard.
+    |
+    */
+
+    'schedule' => [
+        'enabled' => env('FAULTBOX_SCHEDULE_ENABLED', true),
+        'ignore' => ['faultbox:*'],
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | Context and privacy
     |--------------------------------------------------------------------------
     */

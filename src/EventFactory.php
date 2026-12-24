@@ -181,7 +181,7 @@ final class EventFactory
 
         $data = [
             'type' => get_class($e),
-            'message' => mb_strcut($e->getMessage(), 0, self::MAX_MESSAGE),
+            'message' => mb_strcut(ScheduleMonitor::withoutArguments($e->getMessage()), 0, self::MAX_MESSAGE),
             'frames' => $frames,
         ];
         if ($omitted > 0) {
@@ -275,7 +275,7 @@ final class EventFactory
         for ($p = $e->getPrevious(), $i = 0; $p !== null && $i < 5; $p = $p->getPrevious(), $i++) {
             $chain[] = [
                 'type' => get_class($p),
-                'message' => mb_strcut($p->getMessage(), 0, 500),
+                'message' => mb_strcut(ScheduleMonitor::withoutArguments($p->getMessage()), 0, 500),
                 'location' => $this->relativeFile($p->getFile())[0] . ':' . $p->getLine(),
             ];
         }

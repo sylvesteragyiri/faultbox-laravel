@@ -45,6 +45,7 @@ class ServerContractTest extends TestCase
             'faultbox.requests.enabled' => true,
             'faultbox.requests.interval' => 0,
             'faultbox.requests.sample_rate' => 1, // every request is an example
+            'faultbox.schedule.pool_path' => sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'faultbox-schedule-e2e-' . getmypid(),
             'faultbox.octane.path' => sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'faultbox-octane-e2e-' . getmypid(),
             'cache.default' => 'array',
         ];
@@ -170,6 +171,29 @@ class ServerContractTest extends TestCase
         $response = $this->client()->sendNow(Client::TELEMETRY_PATH, $batches[0]);
         $this->assertSame(202, $response->status, "cache: {$response->status} {$response->body}");
         $this->assertStringContainsString('"count":1', $response->body);
+    }
+
+    public function test_scheduled_tasks_are_accepted(): void
+    {
+        $this->app->make(\Illuminate\Contracts\Console\Kernel::class)->rerouteSymfonyCommandEvents();
+        $marker = $this->app['config']->get('faultbox.schedule.pool_path');
+        @unlink($marker);
+        $schedule = $this->app->make(\Illuminate\Console\Scheduling\Schedule::class);
+        $schedule->call(fn () => null)->everyMinute()->description('Prune old carts');
+        $schedule->call(fn () => throw new \RuntimeException('ERP is down'))->everyMinute();
+        $schedule->call(fn () => null)->everyMinute()->when(false);
+        $schedule->command('app:sync --token=abc')->yearly()->timezone('Africa/Accra');
+        $schedule->job(new \Faultbox\Laravel\Tests\Fixtures\SucceedingJob())->weekdays()->at('8:00');
+        $schedule->exec('"C:\\Program Files\\backup.exe" --all')->cron('0 0 31 2 *'); // never
+        \Illuminate\Support\Facades\Artisan::call('schedule:run');
+        @unlink($marker);
+        $batches = $this->client()->telemetryBatches();
+        $this->assertCount(1, $batches);
+        $this->assertSame(['succeeded', 'failed', 'skipped'], array_column($batches[0]['scheduled_runs'], 'status'));
+
+        $response = $this->client()->sendNow(Client::TELEMETRY_PATH, ['scheduled_runs' => $batches[0]['scheduled_runs'], 'scheduled_tasks' => $batches[0]['scheduled_tasks']] + array_intersect_key($batches[0], ['batch_id' => 1, 'environment' => 1]));
+        $this->assertSame(202, $response->status, "schedule: {$response->status} {$response->body}");
+        $this->assertGreaterThanOrEqual(6, count($batches[0]['scheduled_tasks']));
     }
 
     public function test_job_runs_are_accepted(): void

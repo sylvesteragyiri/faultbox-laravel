@@ -64,11 +64,24 @@ Turn it off with `FAULTBOX_MAIL_ENABLED=false`.
 
 ## Artisan commands
 
-Every artisan command run is shown under **Commands**: its exit code, how long it took and, when it threw, the exception. Each command the scheduler starts is a run of its own, so failing scheduled tasks show up here. Only the command's name is sent, never its arguments or options.
+Every artisan command run is shown under **Commands**: its exit code, how long it took and, when it threw, the exception. Each command the scheduler starts is a run of its own, and whether it ran on time is under [Scheduled tasks](#scheduled-tasks). Only the command's name is sent, never its arguments or options.
 
 Long-running and noisy commands are ignored: `queue:work`, `queue:listen`, `schedule:run`, `schedule:work`, `horizon`, `octane:*`, `reverb:*`, `pulse:*`, `serve`, `tinker`, `list` and a few more. Change the list in `config/faultbox.php` (`commands.ignore`; `*` is a wildcard). A command called with `$this->call()` inside another is part of the outer run: Laravel fires no events for it.
 
 Turn it off with `FAULTBOX_COMMANDS_ENABLED=false`.
+
+## Scheduled tasks
+
+Every run of every task on your schedule is shown under **Scheduled tasks**: commands, jobs, closures and shell commands, with how each run ended and how long it took. Tasks that didn't run when they were due are marked late, so you notice a scheduler that stopped.
+
+- **Skips are counted apart from runs:** a condition (`when()`, `between()`), a paused scheduler, or `withoutOverlapping` while the last run was still going. With `onOneServer`, the servers that didn't get the task report nothing, unless the task has conditions too: Laravel doesn't say which of the two stopped it.
+- **Jobs appear twice, on purpose:** `Schedule::job()` only dispatches. Scheduled tasks shows that it was dispatched on time, and Jobs how it ran.
+- **Background tasks** (`runInBackground`) are reported when they end, by Laravel's `schedule:finish`.
+- **Describe your closures:** they're shown by their `description()`, or else by file and line.
+- **When it's sent:** when `schedule:run` ends, and right away for tasks that run every 5 minutes or less often. The schedule itself is sent when it changes and every hour.
+- **Private:** a command's name is sent, never its arguments. Laravel's own exception for a failed scheduled command quotes the whole command line, so its message is cut down to the name as well.
+
+Leave tasks out with `schedule.ignore` in `config/faultbox.php`, by name; `*` is a wildcard. Turn it off with `FAULTBOX_SCHEDULE_ENABLED=false`.
 
 ## Cache
 

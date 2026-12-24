@@ -74,6 +74,7 @@ class FaultboxServiceProvider extends ServiceProvider
         $this->registerNotificationMonitoring();
         $this->registerMailMonitoring();
         $this->registerCommandMonitoring();
+        $this->registerScheduleMonitoring();
         $this->registerCacheMonitoring();
         $this->registerOutgoingMonitoring();
         $this->registerRequestMonitoring();
@@ -272,6 +273,33 @@ class FaultboxServiceProvider extends ServiceProvider
         $events->listen('Illuminate\Console\Events\CommandFinished', fn ($e) => self::safely(
             fn () => $monitor()?->finished((string) $e->command, (int) $e->exitCode)
         ));
+    }
+
+    /** Scheduled tasks: each run and skip, and the schedule itself. */
+    private function registerScheduleMonitoring(): void
+    {
+        if (! $this->app->runningInConsole() || ! $this->app['config']->get('faultbox.schedule.enabled', true)) {
+            return;
+        }
+        $events = $this->app->make('events');
+        $client = fn () => $this->app->make(Client::class);
+        $events->listen('Illuminate\Console\Events\CommandStarting', fn ($e) => $e->command !== 'schedule:run' ? null : self::safely(
+            fn () => $client()->schedule()?->scheduleStarting((string) $this->app->environment())
+        ));
+        foreach ([
+            'ScheduledTaskStarting' => fn ($monitor, $e) => $monitor->starting($e->task),
+            'ScheduledTaskFinished' => fn ($monitor, $e) => $monitor->finished($e->task),
+            'ScheduledTaskFailed' => fn ($monitor, $e) => $monitor->failed($e->task, $e->exception),
+            'ScheduledTaskSkipped' => fn ($monitor, $e) => $monitor->skipped($e->task),
+            'ScheduledBackgroundTaskFinished' => fn ($monitor, $e) => $monitor->backgroundFinished($e->task),
+        ] as $event => $record) {
+            $events->listen('Illuminate\Console\Events\\' . $event, fn ($e) => self::safely(function () use ($client, $record, $e) {
+                $monitor = $client()->schedule();
+                if ($monitor !== null && $record($monitor, $e) === true) {
+                    $client()->flush();
+                }
+            }));
+        }
     }
 
     /**

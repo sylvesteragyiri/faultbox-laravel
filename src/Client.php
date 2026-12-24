@@ -81,6 +81,9 @@ class Client
     /** Records artisan commands; null when command monitoring is off. */
     private ?CommandMonitor $commands = null;
 
+    /** Records scheduled tasks; null when schedule monitoring is off. */
+    private ?ScheduleMonitor $schedule = null;
+
     /** Counts cache operations; null when cache monitoring is off. */
     private ?CacheMonitor $cache = null;
 
@@ -254,7 +257,7 @@ class Client
      * Delivery health in this process: whether the circuit breaker is open,
      * until when, and how many events were dropped to protect the app.
      *
-     * @return array{breaker_open: bool, paused_until: ?float, dropped_by_breaker: int, dropped_by_budget: int, dropped_notifications: int, dropped_mails: int, dropped_commands: int, dropped_cache: int, dropped_job_runs: int, dropped_outgoing: int, dropped_requests: int}
+     * @return array{breaker_open: bool, paused_until: ?float, dropped_by_breaker: int, dropped_by_budget: int, dropped_notifications: int, dropped_mails: int, dropped_commands: int, dropped_scheduled_runs: int, dropped_cache: int, dropped_job_runs: int, dropped_outgoing: int, dropped_requests: int}
      */
     public function stats(): array
     {
@@ -266,6 +269,7 @@ class Client
             'dropped_notifications' => $this->notifications?->dropped() ?? 0,
             'dropped_mails' => $this->mails?->dropped() ?? 0,
             'dropped_commands' => $this->commands?->dropped() ?? 0,
+            'dropped_scheduled_runs' => $this->schedule?->dropped() ?? 0,
             'dropped_cache' => $this->droppedCache,
             'dropped_job_runs' => $this->jobRuns?->dropped() ?? 0,
             'dropped_outgoing' => $this->droppedOutgoing,
@@ -297,6 +301,12 @@ class Client
     public function commands(): ?CommandMonitor
     {
         return $this->commands;
+    }
+
+    /** @internal The schedule monitor, or null when schedule monitoring is off. */
+    public function schedule(): ?ScheduleMonitor
+    {
+        return $this->schedule;
     }
 
     /** @internal The job-run monitor, or null when job-run monitoring is off. */
@@ -427,6 +437,8 @@ class Client
             'notifications' => array_chunk($this->notifications?->drainItems() ?? [], self::MAX_PER_LIST),
             'mails' => array_chunk($this->mails?->drainItems() ?? [], self::MAX_PER_LIST),
             'commands' => array_chunk($this->commands?->drainItems() ?? [], self::MAX_PER_LIST),
+            'scheduled_tasks' => array_chunk($this->schedule?->drainTasks() ?? [], self::MAX_PER_LIST),
+            'scheduled_runs' => array_chunk($this->schedule?->drainRuns() ?? [], self::MAX_PER_LIST),
             'cache' => array_chunk($this->cacheItems(), self::MAX_PER_LIST),
             'jobs' => array_chunk($this->jobRuns?->drainDue($forceJobRuns || $this->forceJobRuns) ?? [], self::MAX_PER_LIST),
             'outgoing' => array_chunk($outgoing, self::MAX_PER_LIST),
@@ -505,6 +517,14 @@ class Client
         $this->mails = ($config['mail']['enabled'] ?? true) ? new MailMonitor($this->events) : null;
         $this->commands = ($config['commands']['enabled'] ?? true)
             ? new CommandMonitor((array) ($config['commands']['ignore'] ?? CommandMonitor::DEFAULT_IGNORE))
+            : null;
+        $this->schedule = ($config['schedule']['enabled'] ?? true)
+            ? new ScheduleMonitor(
+                fn () => $this->app->make(\Illuminate\Console\Scheduling\Schedule::class),
+                array_values(array_filter((array) ($config['schedule']['ignore'] ?? ScheduleMonitor::DEFAULT_IGNORE), 'is_string')),
+                (string) $this->app->make('config')->get('app.timezone', 'UTC'),
+                $this->poolPath('schedule'),
+            )
             : null;
         $queue = $config['queue'] ?? [];
         $this->jobRuns = (($queue['enabled'] ?? true) && ($queue['job_runs']['enabled'] ?? true))
