@@ -13,8 +13,9 @@ use Illuminate\Http\Request;
  * process finds a minute has passed adds the notes up and sends the totals.
  *
  * Only the method, route pattern (/bookings/{id}), status, duration, time and
- * correlation ID leave the app: never the URL, its parameters, headers, the
- * body or the user.
+ * correlation ID leave the app, and for an example its controller and what it
+ * spent its time on (BreakdownMonitor): never the URL, its parameters,
+ * headers, the body or the user.
  */
 final class RequestMonitor
 {
@@ -42,7 +43,7 @@ final class RequestMonitor
 
     private const HOLD_COUNT = 500;
 
-    /** @var list<array> [time, method, route, status, ms] and, for an example, its kind and correlation ID */
+    /** @var list<array> [time, method, route, status, ms] and, for an example, its kind, correlation ID and breakdown */
     private array $notes = [];
 
     /** When Octane received the current request. */
@@ -55,6 +56,7 @@ final class RequestMonitor
      * @param list<string> $ignore route URIs or names not to count; * is a wildcard
      * @param \Closure(): float $clock
      * @param \Closure(): ?string $correlationId the current request's
+     * @param (\Closure(): ?array)|null $breakdown what the current request spent its time on
      */
     public function __construct(
         private readonly int $slowMs,
@@ -62,6 +64,7 @@ final class RequestMonitor
         private readonly array $ignore,
         private readonly \Closure $clock,
         private readonly \Closure $correlationId,
+        private readonly ?\Closure $breakdown = null,
     ) {
     }
 
@@ -102,8 +105,22 @@ final class RequestMonitor
         if ($kind !== null) {
             $id = ($this->correlationId)();
             array_push($note, $kind, is_string($id) ? mb_strcut($id, 0, 200) : '');
+            $breakdown = $this->breakdown === null ? null : ($this->breakdown)();
+            if ($breakdown !== null) {
+                $action = self::action($request);
+                $note[] = ($action === null ? [] : ['action' => $action]) + $breakdown;
+            }
         }
         $this->notes[] = $note;
+    }
+
+    /** The controller and method that answered, such as App\Http\Controllers\BookingController@show, or Closure. */
+    private static function action(Request $request): ?string
+    {
+        $route = $request->route();
+        $action = is_object($route) ? ltrim((string) $route->getActionName(), '\\') : '';
+
+        return strlen($action) <= 255 && preg_match('/^[A-Za-z_][A-Za-z0-9_\\\\]*(@[A-Za-z_][A-Za-z0-9_]*)?$/D', $action) === 1 ? $action : null;
     }
 
     /**
@@ -189,6 +206,9 @@ final class RequestMonitor
                 $sample = ['timestamp' => self::timestamp($at), 'method' => $method, 'route' => $route, 'status' => $status, 'kind' => $kind, 'duration_ms' => $ms];
                 if (($note[6] ?? '') !== '') {
                     $sample['correlation_id'] = $note[6];
+                }
+                if (is_array($note[7] ?? null)) {
+                    $sample['breakdown'] = $note[7];
                 }
                 $samples[$kind][$key][] = $sample;
             }

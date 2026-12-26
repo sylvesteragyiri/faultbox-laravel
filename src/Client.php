@@ -44,6 +44,13 @@ class Client
 
     private const MAX_ROUTE_BYTES = 120 << 10;
 
+    /** The lists beside them. Examples with a breakdown can take a few KB each. */
+    private const MAX_REQUEST_MINUTE_BYTES = 40 << 10;
+
+    private const MAX_REQUEST_SAMPLE_BYTES = 80 << 10;
+
+    private const MAX_JOB_BYTES = 200 << 10;
+
     /** @var list<array{path: string, payload: array}> */
     private array $buffer = [];
 
@@ -122,6 +129,9 @@ class Client
     private ?Support\QueryPool $queryPool = null;
 
     private int $droppedQueries = 0;
+
+    /** Adds up what the current request or job spends its time on; null when that's off. */
+    private ?BreakdownMonitor $breakdown = null;
 
     /** Whether this process has answered a request without Octane before. */
     private bool $answered = false;
@@ -373,6 +383,18 @@ class Client
         return $this->queries;
     }
 
+    /** @internal The breakdown monitor, or null when breakdowns are off. */
+    public function breakdown(): ?BreakdownMonitor
+    {
+        return $this->breakdown;
+    }
+
+    /** What a slow query or call is reported with: the ID of the request, or of the job run, it was part of. */
+    private function executionId(): ?string
+    {
+        return $this->jobRuns?->currentId() ?? $this->events->currentCorrelationId();
+    }
+
     /** @internal The app has a response to a request. */
     public function requestHandled(Request $request, int $status): void
     {
@@ -500,7 +522,7 @@ class Client
             'scheduled_tasks' => array_chunk($this->schedule?->drainTasks() ?? [], self::MAX_PER_LIST),
             'scheduled_runs' => array_chunk($this->schedule?->drainRuns() ?? [], self::MAX_PER_LIST),
             'cache' => array_chunk($this->cacheItems(), self::MAX_PER_LIST),
-            'jobs' => array_chunk($this->jobRuns?->drainDue($forceJobRuns || $this->forceJobRuns) ?? [], self::MAX_PER_LIST),
+            'jobs' => self::chunkBySize($this->jobRuns?->drainDue($forceJobRuns || $this->forceJobRuns) ?? [], self::MAX_PER_LIST, self::MAX_JOB_BYTES),
             'outgoing' => array_chunk($outgoing, self::MAX_PER_LIST),
             'outgoing_samples' => array_chunk($outgoingSamples, self::MAX_PER_LIST),
         ];
@@ -544,8 +566,8 @@ class Client
 
         return $this->batches([
             'requests' => self::chunkBySize($routes, self::MAX_ROUTES, self::MAX_ROUTE_BYTES),
-            'request_minutes' => array_chunk($minutes, self::MAX_PER_LIST),
-            'request_samples' => array_chunk($samples, self::MAX_PER_LIST),
+            'request_minutes' => self::chunkBySize($minutes, self::MAX_PER_LIST, self::MAX_REQUEST_MINUTE_BYTES),
+            'request_samples' => self::chunkBySize($samples, self::MAX_PER_LIST, self::MAX_REQUEST_SAMPLE_BYTES),
         ]);
     }
 
@@ -614,6 +636,11 @@ class Client
     private function startMonitors(): void
     {
         $config = $this->config;
+        $monitorsQueries = (bool) ($config['queries']['enabled'] ?? true);
+        $monitorsCalls = (bool) ($config['outgoing']['enabled'] ?? true);
+        $this->breakdown = ($config['breakdown']['enabled'] ?? true) && ($monitorsQueries || $monitorsCalls)
+            ? new BreakdownMonitor($monitorsQueries, $monitorsCalls, $this->app->runningInConsole(), $this->app->basePath())
+            : null;
         $this->notifications = ($config['notifications']['enabled'] ?? true) ? new NotificationMonitor($this->events) : null;
         $this->mails = ($config['mail']['enabled'] ?? true) ? new MailMonitor($this->events) : null;
         $this->commands = ($config['commands']['enabled'] ?? true)
@@ -629,7 +656,12 @@ class Client
             : null;
         $queue = $config['queue'] ?? [];
         $this->jobRuns = (($queue['enabled'] ?? true) && ($queue['job_runs']['enabled'] ?? true))
-            ? new JobRunMonitor((float) ($queue['job_runs']['interval'] ?? 60), fn (): float => ($this->clock)())
+            ? new JobRunMonitor(
+                (float) ($queue['job_runs']['interval'] ?? 60),
+                fn (): float => ($this->clock)(),
+                max(0, (int) ($queue['job_runs']['slow_ms'] ?? 1000)),
+                $this->breakdown,
+            )
             : null;
         $this->queueSizes = (($queue['enabled'] ?? true) && ($queue['sizes']['enabled'] ?? true))
             ? new QueueSizeMonitor(
@@ -665,7 +697,9 @@ class Client
                 array_values(array_filter((array) ($outgoing['ignore'] ?? []), 'is_string')),
                 array_values(array_filter((array) ($outgoing['group'] ?? []), 'is_string')),
                 fn (): float => ($this->clock)(),
-                fn (): ?string => $this->events->currentCorrelationId(),
+                $this->executionId(...),
+                $this->app->basePath(),
+                $this->breakdown,
             )
             : null;
         $this->outgoingPool = $this->outgoing === null ? null
@@ -678,6 +712,7 @@ class Client
                 array_values(array_filter((array) ($requests['ignore'] ?? RequestMonitor::DEFAULT_IGNORE), 'is_string')),
                 fn (): float => ($this->clock)(),
                 fn (): ?string => $this->events->currentCorrelationId(),
+                $this->breakdown === null ? null : $this->breakdown->request(...),
             )
             : null;
         $this->requestPool = $this->requests === null ? null
@@ -693,7 +728,8 @@ class Client
                 $this->app->runningInConsole(),
                 $this->app->basePath(),
                 fn (): float => ($this->clock)(),
-                fn (): ?string => $this->events->currentCorrelationId(),
+                $this->executionId(...),
+                $this->breakdown,
             )
             : null;
         $this->queryPool = $this->queries === null ? null
@@ -854,6 +890,7 @@ class Client
             $this->deferred = true;
             $this->requests?->started();
             $this->queries?->requestStarted();
+            $this->breakdown?->reset();
         });
     }
 
@@ -863,6 +900,7 @@ class Client
         $this->guard(function () {
             $this->requests?->ended();
             $this->queries?->requestEnded();
+            $this->breakdown?->reset();
             $this->flush();
             if ($this->bootState !== null) {
                 $this->events->restore($this->bootState);

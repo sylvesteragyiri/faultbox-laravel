@@ -20,8 +20,9 @@ use Illuminate\Queue\TimeoutExceededException;
  *
  * Runs are buffered and go out with the telemetry batch only when due:
  * every `interval` seconds, once 500 are waiting, or when the worker stops.
- * Never one HTTP call per job. Only class names and counters are sent:
- * never the payload, constructor arguments, models or tags.
+ * Never one HTTP call per job. Only class names and counters are sent, and
+ * for some slow and unsuccessful runs what they spent their time on
+ * (BreakdownMonitor): never the payload, constructor arguments, models or tags.
  *
  * Jobs on the sync queue run inside the request that dispatched them and
  * aren't counted: they're not worker jobs.
@@ -33,6 +34,11 @@ final class JobRunMonitor
 
     /** Buffered runs kept at most when deliveries can't keep up; the rest are dropped. */
     private const MAX_BUFFERED = 2000;
+
+    /** Breakdowns per send, in all and per job class. */
+    private const MAX_BREAKDOWNS = 50;
+
+    private const BREAKDOWNS_PER_JOB = 5;
 
     /** Payload keys the SDK adds when a job is dispatched. */
     public const DISPATCHED_AT = 'faultbox_dispatched_at';
@@ -53,14 +59,24 @@ final class JobRunMonitor
     /** @var list<array> */
     private array $items = [];
 
+    /** @var array<string, int> buffered breakdowns by job class */
+    private array $breakdowns = [];
+
     private int $dropped = 0;
 
     /** When the oldest buffered run finished, by the clock; null when none is buffered. */
     private ?float $oldest = null;
 
-    /** @param \Closure(): float $clock decides when buffered runs are due */
-    public function __construct(private readonly float $interval, private readonly \Closure $clock)
-    {
+    /**
+     * @param \Closure(): float $clock decides when buffered runs are due
+     * @param int $slowMs a successful run from this long gets a breakdown
+     */
+    public function __construct(
+        private readonly float $interval,
+        private readonly \Closure $clock,
+        private readonly int $slowMs = 1000,
+        private readonly ?BreakdownMonitor $breakdown = null,
+    ) {
     }
 
     public function start(Job $job): void
@@ -109,6 +125,15 @@ final class JobRunMonitor
         }
 
         $this->running[spl_object_id($job)] = ['item' => $item, 'started' => hrtime(true)];
+        $this->breakdown?->jobStarted($job);
+    }
+
+    /** The ID of the attempt that is running, which its slow queries and calls are reported with. */
+    public function currentId(): ?string
+    {
+        $run = end($this->running);
+
+        return $run === false ? null : $run['item']['id'];
     }
 
     /** The attempt ended; a later call for the same attempt is ignored. */
@@ -120,6 +145,7 @@ final class JobRunMonitor
         }
         $run = $this->running[$id];
         unset($this->running[$id]);
+        $breakdown = $this->breakdown?->jobEnded($job, $outcome === 'timed_out');
         if (count($this->items) >= self::MAX_BUFFERED) {
             $this->dropped++;
 
@@ -127,6 +153,12 @@ final class JobRunMonitor
         }
         $run['item']['outcome'] = $outcome;
         $run['item']['duration_ms'] = intdiv((int) (hrtime(true) - $run['started']), 1_000_000);
+        $name = $run['item']['job'];
+        if ($breakdown !== null && ($outcome !== 'succeeded' || $run['item']['duration_ms'] >= $this->slowMs)
+            && ($this->breakdowns[$name] ?? 0) < self::BREAKDOWNS_PER_JOB && array_sum($this->breakdowns) < self::MAX_BREAKDOWNS) {
+            $this->breakdowns[$name] = ($this->breakdowns[$name] ?? 0) + 1;
+            $run['item']['breakdown'] = $breakdown;
+        }
         $this->items[] = $run['item'];
         $this->oldest ??= ($this->clock)();
     }
@@ -158,6 +190,7 @@ final class JobRunMonitor
     public function abandonRunning(): void
     {
         $this->running = [];
+        $this->breakdown?->reset();
     }
 
     /**
@@ -175,7 +208,7 @@ final class JobRunMonitor
             return [];
         }
         $items = $this->items;
-        $this->items = [];
+        $this->items = $this->breakdowns = [];
         $this->oldest = null;
 
         return $items;

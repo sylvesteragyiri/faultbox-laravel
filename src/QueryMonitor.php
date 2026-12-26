@@ -2,6 +2,7 @@
 
 namespace Faultbox\Laravel;
 
+use Faultbox\Laravel\Support\Origin;
 use Faultbox\Laravel\Support\QueryExecution;
 use Faultbox\Laravel\Support\SqlShape;
 use Illuminate\Database\Events\QueryExecuted;
@@ -90,7 +91,7 @@ final class QueryMonitor
      * @param bool $console whether this process runs commands and jobs, not requests
      * @param string $basePath the app's directory
      * @param \Closure(): float $clock
-     * @param \Closure(): ?string $correlationId the current request's
+     * @param \Closure(): ?string $correlationId the current request's, or the current job run's ID
      */
     public function __construct(
         private readonly int $slowMs,
@@ -102,6 +103,7 @@ final class QueryMonitor
         private readonly string $basePath,
         private readonly \Closure $clock,
         private readonly \Closure $correlationId,
+        private readonly ?BreakdownMonitor $breakdown = null,
     ) {
     }
 
@@ -211,6 +213,7 @@ final class QueryMonitor
         $key = (preg_match('/^[A-Za-z0-9_.:\\\\-]{1,64}$/D', $name) === 1 ? $name : SqlShape::OTHER) . "\0" . $shape;
         $us = max(0, min(self::MAX_US, (int) round((float) $query->time * 1000)));
         $now = ($this->clock)();
+        $this->breakdown?->query(substr($key, 0, strpos($key, "\0")), $shape, $us);
 
         if ($this->running === []) {
             $this->running[] = new QueryExecution();
@@ -285,37 +288,9 @@ final class QueryMonitor
         return count(self::BUCKETS);
     }
 
-    /** The line of the app that led here, such as app/Models/User.php:42. */
     private function origin(): ?string
     {
-        $base = rtrim(str_replace('\\', '/', $this->basePath), '/') . '/';
-        $package = str_replace('\\', '/', __DIR__) . '/';
-        foreach (debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 100) as $frame) {
-            $file = str_replace('\\', '/', $frame['file'] ?? '');
-            $line = ':' . ($frame['line'] ?? 0);
-            if (preg_match('~/[0-9a-f]{32,128}\.php$~D', $file) === 1) { // a compiled Blade view
-                [$file, $line] = [self::bladeSource($frame['file']), '']; // the compiled line says nothing
-            }
-            if (! str_starts_with($file, $base) || str_contains($file, '/vendor/') || str_starts_with($file, $package)) {
-                continue;
-            }
-            $file = substr($file, strlen($base));
-            if ($file === 'artisan' || $file === 'public/index.php') {
-                continue;
-            }
-
-            return preg_match('/^[^\s\p{C}:\/\\\\?#][^\p{C}:\\\\?#]*$/uD', $file) === 1 && strlen($file . $line) <= 255 ? $file . $line : null;
-        }
-
-        return null;
-    }
-
-    /** Blade ends a compiled view with a comment naming its source. */
-    private static function bladeSource(string $file): string
-    {
-        $tail = @file_get_contents($file, false, null, max(0, (int) @filesize($file) - 1024));
-
-        return is_string($tail) && preg_match('~/\*\*PATH (.+?) ENDPATH\*\*/~', $tail, $m) === 1 ? str_replace('\\', '/', $m[1]) : '';
+        return Origin::find($this->basePath);
     }
 
     // ---- notes ----
@@ -324,6 +299,9 @@ final class QueryMonitor
     {
         if ($execution->kind === null || $execution->ignored || $execution->queries === 0) {
             return;
+        }
+        if ($execution->kind === 'job') {
+            $execution->correlationId = (string) ($this->correlationId)();
         }
         if ($this->notes === []) {
             $this->notedAt = ($this->clock)();

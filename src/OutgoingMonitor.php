@@ -2,6 +2,8 @@
 
 namespace Faultbox\Laravel;
 
+use Faultbox\Laravel\Support\Origin;
+
 /**
  * Counts the calls the app makes to other services through Laravel's HTTP
  * client: per host and 5-minute period, how many, how they ended and how
@@ -47,7 +49,7 @@ final class OutgoingMonitor
 
     private const SAMPLES_PER_HOST = 5;
 
-    /** @var \WeakMap<object, int|float> running calls' start (hrtime), keyed by their PSR-7 request */
+    /** @var \WeakMap<object, array{0: int, 1: ?string}> running calls' start (hrtime) and line in the app, keyed by their PSR-7 request */
     private \WeakMap $running;
 
     /** @var array<string, array> */
@@ -60,7 +62,8 @@ final class OutgoingMonitor
      * @param list<string> $ignore hosts not to count; * is a wildcard
      * @param list<string> $group host patterns counted as one host, e.g. *.myshopify.com
      * @param \Closure(): float $clock the time, for periods and timestamps
-     * @param \Closure(): ?string $correlationId the current request's
+     * @param \Closure(): ?string $correlationId the current request's, or the current job run's ID
+     * @param string $basePath the app's directory
      */
     public function __construct(
         private readonly int $slowMs,
@@ -68,6 +71,8 @@ final class OutgoingMonitor
         private readonly array $group,
         private readonly \Closure $clock,
         private readonly \Closure $correlationId,
+        private readonly string $basePath,
+        private readonly ?BreakdownMonitor $breakdown = null,
     ) {
         $this->running = new \WeakMap();
     }
@@ -82,7 +87,15 @@ final class OutgoingMonitor
      */
     public function sending(object $request): void
     {
-        $this->running[$request->toPsrRequest()] = hrtime(true);
+        $psr = $request->toPsrRequest();
+        $uri = $psr->getUri();
+        $host = $this->host($uri->getHost(), $uri->getPort());
+        if ($host === null) {
+            return;
+        }
+        // Here and not at the end: a pool's answers come in somewhere else.
+        $this->running[$psr] = [$start = (int) hrtime(true), $origin = Origin::find($this->basePath)];
+        $this->breakdown?->callStarted($psr, $start, self::method($psr->getMethod()), $host, self::pathPattern($uri->getPath()), $origin);
     }
 
     /** @param object $response Illuminate\Http\Client\Response */
@@ -127,7 +140,7 @@ final class OutgoingMonitor
 
     private function finish(object $psr, string $outcome, ?int $status, ?int $ms): void
     {
-        $started = $this->running[$psr] ?? null;
+        [$started, $origin] = $this->running[$psr] ?? [null, null];
         unset($this->running[$psr]);
         $uri = $psr->getUri();
         $host = $this->host($uri->getHost(), $uri->getPort());
@@ -135,6 +148,10 @@ final class OutgoingMonitor
             return;
         }
         $ms = max(0, $ms ?? ($started === null ? 0 : intdiv((int) (hrtime(true) - $started), 1_000_000)));
+        $method = self::method($psr->getMethod());
+        $path = self::pathPattern($uri->getPath());
+        $failed = in_array($outcome, self::FAILURES, true);
+        $this->breakdown?->call($psr, $started ?? (int) hrtime(true) - $ms * 1_000_000, $ms, $method, $host, $path, $origin, $failed);
         $now = ($this->clock)();
 
         $buckets = array_fill(0, self::BUCKET_COUNT, 0);
@@ -147,18 +164,20 @@ final class OutgoingMonitor
         }
         self::addTotal($this->totals, $total, self::MAX_TOTALS);
 
-        $failed = in_array($outcome, self::FAILURES, true);
         if ($failed || $ms >= $this->slowMs) {
             $sample = [
                 'at' => $now,
-                'method' => self::method($psr->getMethod()),
+                'method' => $method,
                 'host' => $host,
-                'path' => self::pathPattern($uri->getPath()),
+                'path' => $path,
                 'outcome' => $outcome,
                 'duration_ms' => $ms,
             ];
             if ($status !== null) {
                 $sample['status'] = $status;
+            }
+            if ($origin !== null) {
+                $sample['origin'] = $origin;
             }
             if (is_string($id = ($this->correlationId)()) && $id !== '') {
                 $sample['correlation_id'] = substr($id, 0, 200);

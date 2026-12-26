@@ -99,7 +99,7 @@ Calls your app makes to other services with Laravel's HTTP client (`Http::get()`
 
 - **Not every call is seen.** Only Laravel's HTTP client fires events. Calls made with Guzzle directly, and SDKs with their own HTTP client (Stripe's, by default), aren't counted. With Guzzle 8, neither is a host that stops halfway through its answer.
 - **Each attempt is a call:** `Http::retry(3)` that fails three times counts three. A redirect counts once, under the host that answered.
-- **Private:** only the method, host, a path pattern, the status and the duration are sent. Never query strings, credentials in the URL, headers, bodies or error messages. In paths, segments with a digit (except versions such as `v1`), emails and long tokens become `*`: `/v1/customers/cus_9s6` is sent as `/v1/customers/*`. A short name made only of letters, as in `/users/jane`, looks like any other word and is sent as it is.
+- **Private:** only the method, host, a path pattern, the status, the duration and, for the samples, the file and line in your app are sent. Never query strings, credentials in the URL, headers, bodies or error messages. In paths, segments with a digit (except versions such as `v1`), emails and long tokens become `*`: `/v1/customers/cus_9s6` is sent as `/v1/customers/*`. A short name made only of letters, as in `/users/jane`, looks like any other word and is sent as it is.
 - **Once a minute:** totals are pooled like the cache's, so there's never a request per call. While calls are failing they're sent sooner, at most every 10 seconds.
 - **Many hosts?** If each customer has a host of their own, count them as one with `outgoing.group` in `config/faultbox.php`, for example `['*.myshopify.com']`. `outgoing.ignore` leaves hosts out.
 
@@ -109,10 +109,14 @@ Turn it off with `FAULTBOX_OUTGOING_ENABLED=false`.
 
 Every request your app answers is counted per route: how many, how they ended (1xx to 3xx, 4xx, 5xx) and how long they took. A few are also kept as examples: failed ones (5xx), those over a second, and 1% of the rest. They're on Faultbox's **Requests** page.
 
-- **Private:** only the method, the route pattern, the status, the duration and the correlation ID are sent: `/bookings/{id}`, never `/bookings/42`. Never URLs, parameter values, query strings, headers, bodies or users.
+- **Private:** only the method, the route pattern, the status, the duration and the correlation ID are sent, and for examples what is listed below: `/bookings/{id}`, never `/bookings/42`. Never URLs, parameter values, query strings, headers, bodies or users.
 - **Per route, not per URL:** requests that match no route are counted together as `(not found)`, so bots probing random paths don't fill the list. So are requests turned away before routing, such as those in maintenance mode.
 - **Duration** runs from the start of the request until its response is ready. A streamed response isn't timed to its end.
 - **About once a minute:** each request adds a line to a file in the temp directory, after its response has gone out. Whichever request finds that a minute has passed sends the totals. Octane workers add their lines every 10 seconds. A quiet app sends its last totals with its next request.
+- **Where the time went:** each example also says how many queries and calls to other services it made, how long they took, and the slowest five of each with the file and line in your app that made them. Its controller and method are sent too. The rest is your app's own code. Failed, retried and slow job runs (over `FAULTBOX_JOB_RUNS_SLOW_MS`) get the same.
+  - Queries are sent without their values, and calls as method, host and path pattern, as described under [Outgoing requests](#outgoing-requests) and [Database queries](#database-queries).
+  - It costs about 0.03 ms for a request with 50 queries, plus 0.025 ms for each line it looks up: one per call, and one for up to 20 queries that took 5 ms or more.
+  - Turn it off with `FAULTBOX_BREAKDOWN_ENABLED=false`.
 - **Not counted:** `OPTIONS` requests, Laravel's health check (`/up`) and whatever matches `requests.ignore` in `config/faultbox.php`, by URI or route name: `['/up', 'horizon/*', 'telescope*']`.
 
 Turn it off with `FAULTBOX_REQUESTS_ENABLED=false`.
@@ -167,7 +171,7 @@ Every attempt of every job your workers run, successful ones included, is shown 
 - **Laravel's wrappers report what they wrap:** a queued notification, mailable, listener or broadcast shows up under its own class, with its kind. Closures are all `Closure`.
 - **Queue wait:** the package stamps each job's payload with its dispatch time, and the worker reports how long the first attempt waited (a delayed job's wait includes its delay). Jobs dispatched by an app without the package have no wait.
 - **Cheap:** runs are buffered in memory and sent with the telemetry batch every 60 seconds (`FAULTBOX_JOB_RUNS_INTERVAL`), every 500 runs, and when the worker stops. Never one request per job. The circuit breaker and time budget apply.
-- **Private:** only the job's class, queue, connection, IDs and timings are sent; never the payload, constructor arguments, models or tags. A custom `displayName()` that isn't a class name is replaced with the job's class.
+- **Private:** only the job's class, queue, connection, IDs and timings are sent, and for some runs [where the time went](#requests); never the payload, constructor arguments, models or tags. A custom `displayName()` that isn't a class name is replaced with the job's class.
 - Jobs on the `sync` queue aren't counted: they run inside the request that dispatched them. A job still running when the worker is killed isn't reported.
 
 A busy queue costs disk on the Faultbox server, not memory: about 100 MB per job a second at its default 48-hour retention for successful runs. Set `FAULTBOX_JOB_RUNS_ENABLED=false` to turn it off.
@@ -228,11 +232,13 @@ php artisan vendor:publish --tag=faultbox-config
 | `FAULTBOX_QUERIES_ENABLED` | `true` | Report database queries, as totals per statement without values, about once a minute. Ignored statements: `queries.ignore` in the config file. |
 | `FAULTBOX_QUERIES_SLOW_MS` | `100` ms | Queries at least this slow are also kept as examples. |
 | `FAULTBOX_QUERIES_REPEATED_AFTER` | `10` | How often one request, job or command must run a `select` for it to count as repeated (a possible N+1). |
+| `FAULTBOX_BREAKDOWN_ENABLED` | `true` | Say what example requests and slow or failed job runs spent their time on. Needs `FAULTBOX_QUERIES_ENABLED` or `FAULTBOX_OUTGOING_ENABLED`. |
 | `FAULTBOX_COMMANDS_ENABLED` | `true` | Report artisan command runs. Ignored commands: `commands.ignore` in the config file. |
 | `FAULTBOX_QUEUE_REPORT_ATTEMPTS` | `false` | |
 | `FAULTBOX_QUEUE_REPORT_JOB_EXCEPTIONS` | `false` | |
 | `FAULTBOX_JOB_RUNS_ENABLED` | `true` | Report every queue job attempt, successful ones included (needs `FAULTBOX_QUEUE_ENABLED`). |
 | `FAULTBOX_JOB_RUNS_INTERVAL` | `60` s | How often buffered job runs are sent; also every 500 runs and when the worker stops. |
+| `FAULTBOX_JOB_RUNS_SLOW_MS` | `1000` ms | Successful job runs at least this slow say what they spent their time on. |
 | `FAULTBOX_QUEUE_SIZES_ENABLED` | `true` | Report how many jobs wait in each queue (needs `FAULTBOX_QUEUE_ENABLED` and the scheduler). |
 | `FAULTBOX_QUEUE_SIZES_QUEUES` | none | Queues to ask besides the ones found: `queue` or `connection:queue`, separated by commas. |
 | `FAULTBOX_QUEUE_SIZES_STORE` | default store | Cache store the workers and the scheduler share. |

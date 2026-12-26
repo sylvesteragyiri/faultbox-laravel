@@ -15,6 +15,13 @@ final class RequestPool
     /** Past this size the pool is due whatever the time, so it can't grow without limit. */
     private const MAX_BYTES = 2 << 20;
 
+    /**
+     * Past this size no more breakdowns are added. An app where every request
+     * fails has more than enough examples by then, and would otherwise fill
+     * the pool, and send it, many times a minute.
+     */
+    private const MAX_DETAIL_BYTES = 512 << 10;
+
     private const HEADER_BYTES = 18;
 
     public function __construct(private readonly string $path, private readonly float $interval)
@@ -35,16 +42,23 @@ final class RequestPool
         if ($this->interval <= 0) {
             return $notes; // pooling off: send with every flush
         }
-        $lines = '';
-        foreach ($notes as $note) {
-            $lines .= json_encode($note, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE) . "\n";
-        }
-        $pooled = $this->append($lines, $now);
+        $pooled = $this->append(self::encode($notes), $now, static fn () => self::encode(array_map(static fn (array $note) => array_slice($note, 0, 7), $notes)));
 
         return $pooled === null ? [] : self::decode($pooled);
     }
 
-    private function append(string $lines, float $now): ?string
+    private static function encode(array $notes): string
+    {
+        $lines = '';
+        foreach ($notes as $note) {
+            $lines .= json_encode($note, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE) . "\n";
+        }
+
+        return $lines;
+    }
+
+    /** @param \Closure(): string $short the same lines without breakdowns */
+    private function append(string $lines, float $now, \Closure $short): ?string
     {
         $handle = @fopen($this->path, 'a+b');
         if ($handle === false) {
@@ -59,6 +73,9 @@ final class RequestPool
                 fwrite($handle, self::header($now) . $lines);
 
                 return null;
+            }
+            if ($size + strlen($lines) > self::MAX_DETAIL_BYTES) {
+                $lines = $short();
             }
             rewind($handle);
             $since = (float) fread($handle, self::HEADER_BYTES);

@@ -283,6 +283,31 @@ class ServerContractTest extends TestCase
         $this->assertSame(202, $response->status, "requests: {$response->status} {$response->body}");
     }
 
+    public function test_breakdowns_are_accepted(): void
+    {
+        $this->app->setBasePath(dirname(__DIR__, 2)); // so this test is "the app"
+        $this->refreshClient();
+        \Illuminate\Support\Facades\Http::fake(['*' => \Illuminate\Support\Facades\Http::response('', 503)]);
+        Route::get('/invoices/{id}', function () {
+            foreach (['select * from "invoices" where "id" = 42', 'select \'é\' from ' . str_repeat('x', 3000)] as $sql) {
+                event(new \Illuminate\Database\Events\QueryExecuted($sql, [], 20, \Illuminate\Support\Facades\DB::connection('testing')));
+            }
+            \Illuminate\Support\Facades\Http::get('https://api.example.com:8443/v1/customers/cus_9s6?key=abc');
+
+            return 'ok';
+        });
+        $this->client()->setDeferred(true);
+        $this->app->make(\Illuminate\Contracts\Http\Kernel::class)->handle(\Illuminate\Http\Request::create('/invoices/42'));
+        $batches = $this->client()->telemetryBatches();
+        $breakdown = array_merge(...array_column($batches, 'request_samples'))[0]['breakdown'];
+        $this->assertSame([2, 1, ['query', 'query', 'call']], [$breakdown['queries'], $breakdown['calls'], array_column($breakdown['parts'], 'kind')]);
+        $this->assertStringStartsWith('tests/E2E/ServerContractTest.php:', $breakdown['parts'][2]['origin']);
+        foreach ($batches as $batch) {
+            $response = $this->client()->sendNow(Client::TELEMETRY_PATH, $batch);
+            $this->assertSame(202, $response->status, "breakdown: {$response->status} {$response->body}");
+        }
+    }
+
     public function test_queries_are_accepted(): void
     {
         Route::get('/orders/{order}', function () {

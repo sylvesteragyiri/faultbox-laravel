@@ -89,6 +89,7 @@ class FaultboxServiceProvider extends ServiceProvider
         $this->app->terminating(fn () => self::safely(function () {
             $client = $this->app->make(Client::class);
             $client->queries()?->requestEnded();
+            $client->breakdown()?->reset();
             $client->flush();
         }));
         // A fatal error can skip "terminating", so flush at shutdown too.

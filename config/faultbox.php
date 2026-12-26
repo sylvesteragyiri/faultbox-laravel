@@ -99,6 +99,7 @@ return [
         'job_runs' => [
             'enabled' => env('FAULTBOX_JOB_RUNS_ENABLED', true),
             'interval' => (float) env('FAULTBOX_JOB_RUNS_INTERVAL', 60),
+            'slow_ms' => (int) env('FAULTBOX_JOB_RUNS_SLOW_MS', 1000), // see "breakdown" below
         ],
 
         // How many jobs wait in each queue and for how long the oldest has,
@@ -247,6 +248,23 @@ return [
         'slow_ms' => (int) env('FAULTBOX_QUERIES_SLOW_MS', 100),
         'repeated_after' => (int) env('FAULTBOX_QUERIES_REPEATED_AFTER', 10),
         'ignore' => ['*[`"]telescope_*', '*[`"]pulse_*'],
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Where the time went
+    |--------------------------------------------------------------------------
+    |
+    | Each example request, and some job runs (failed or retried ones, and those
+    | slower than `queue.job_runs.slow_ms`), says what it spent its time on: how
+    | many queries and calls to other services it made, how long they took, and
+    | the slowest few of each with the file and line in your app. It needs
+    | `queries` or `outgoing` above. No bindings, URLs or arguments are sent.
+    |
+    */
+
+    'breakdown' => [
+        'enabled' => env('FAULTBOX_BREAKDOWN_ENABLED', true),
     ],
 
     /*
