@@ -100,6 +100,22 @@ return [
             'enabled' => env('FAULTBOX_JOB_RUNS_ENABLED', true),
             'interval' => (float) env('FAULTBOX_JOB_RUNS_INTERVAL', 60),
         ],
+
+        // How many jobs wait in each queue and for how long the oldest has,
+        // asked once a minute by `faultbox:flush`, which the package schedules
+        // (so the app needs a running scheduler). Only counts are sent.
+        //
+        // The default connection's queue is always asked, and so are the
+        // queues your workers listen to: they note them in a cache store. When
+        // the scheduler runs in another container, that has to be one both can
+        // reach, such as redis or database; `store` picks another one than the
+        // app's default. Or list the queues here: "queue" for the default
+        // connection, or "connection:queue".
+        'sizes' => [
+            'enabled' => env('FAULTBOX_QUEUE_SIZES_ENABLED', true),
+            'queues' => array_filter(explode(',', (string) env('FAULTBOX_QUEUE_SIZES_QUEUES', ''))),
+            'store' => env('FAULTBOX_QUEUE_SIZES_STORE'),
+        ],
     ],
 
     /*

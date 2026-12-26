@@ -217,6 +217,17 @@ class ServerContractTest extends TestCase
         $this->assertStringContainsString('"count":3', $response->body);
     }
 
+    public function test_queue_sizes_are_accepted(): void
+    {
+        $this->createJobsTable();
+        $this->app['config']->set('queue.default', 'database');
+        \Faultbox\Laravel\Tests\Fixtures\SucceedingJob::dispatch();
+        \Faultbox\Laravel\Tests\Fixtures\SucceedingJob::dispatch()->delay(600);
+        $this->assertSame(1, $this->client()->reportQueueSizes());
+        $this->assertAccepted('queue sizes');
+        $this->assertStringContainsString('"count":1', $this->client()->lastResponse()->body);
+    }
+
     public function test_outgoing_calls_are_accepted(): void
     {
         $server = new LocalHttpServer();

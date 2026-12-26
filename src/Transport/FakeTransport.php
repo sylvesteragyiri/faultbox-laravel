@@ -90,6 +90,12 @@ final class FakeTransport implements Transport
         return $this->telemetryItems('scheduled_tasks');
     }
 
+    /** @return list<array> the jobs waiting per queue, across batches */
+    public function queueSizes(): array
+    {
+        return $this->telemetryItems('queue_sizes');
+    }
+
     /** @return list<array> cache totals per store and key pattern, across batches */
     public function cache(): array
     {

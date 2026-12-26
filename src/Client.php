@@ -129,6 +129,9 @@ class Client
     /** Records queue job runs; null when job-run monitoring is off. */
     private ?JobRunMonitor $jobRuns = null;
 
+    /** Counts the jobs waiting in the app's queues; null when that's off. */
+    private ?QueueSizeMonitor $queueSizes = null;
+
     /** Follows this Octane worker; null when Octane monitoring is off. */
     private ?OctaneMonitor $octane = null;
 
@@ -326,6 +329,12 @@ class Client
         return $this->schedule;
     }
 
+    /** @internal The queue-size monitor, or null when queue sizes are off. */
+    public function queueSizes(): ?QueueSizeMonitor
+    {
+        return $this->queueSizes;
+    }
+
     /** @internal The job-run monitor, or null when job-run monitoring is off. */
     public function jobRuns(): ?JobRunMonitor
     {
@@ -434,6 +443,26 @@ class Client
     public function stream(callable $poll, float $interval = 1.0, float $heartbeat = 15.0, float $lifetime = 300.0): StreamedResponse
     {
         return EventStream::response($poll, fn (string $reason) => $this->octane?->streamEnded($reason), $interval, $heartbeat, $lifetime);
+    }
+
+    /**
+     * Reports how many jobs wait in the app's queues (faultbox:flush, once a
+     * minute). Returns how many queues, or null when that's turned off.
+     */
+    public function reportQueueSizes(): ?int
+    {
+        if ($this->queueSizes === null) {
+            return null;
+        }
+
+        return $this->guard(function (): int {
+            $items = $this->queueSizes->report();
+            if ($items !== []) {
+                $this->deliver(self::TELEMETRY_PATH, $this->batch() + ['queue_sizes' => $items]);
+            }
+
+            return count($items);
+        }) ?? 0;
     }
 
     /** What every telemetry batch starts with. */
@@ -594,6 +623,16 @@ class Client
         $this->jobRuns = (($queue['enabled'] ?? true) && ($queue['job_runs']['enabled'] ?? true))
             ? new JobRunMonitor((float) ($queue['job_runs']['interval'] ?? 60), fn (): float => ($this->clock)())
             : null;
+        $this->queueSizes = (($queue['enabled'] ?? true) && ($queue['sizes']['enabled'] ?? true))
+            ? new QueueSizeMonitor(
+                $this->app,
+                self::names($queue['sizes']['queues'] ?? []),
+                // The store itself and not the repository, so it fires no cache events.
+                fn () => $this->app->make('cache')->store(($queue['sizes']['store'] ?? null) ?: null)->getStore(),
+                'faultbox:queues:' . $this->shareKey() . ':',
+                fn (): float => ($this->clock)(),
+            )
+            : null;
         $this->cache = ($config['cache']['enabled'] ?? true)
             ? new CacheMonitor((array) ($config['cache']['ignore'] ?? CacheMonitor::DEFAULT_IGNORE))
             : null;
@@ -667,6 +706,14 @@ class Client
         $path = (string) ($octane['path'] ?? '');
 
         return new Support\FileOctaneStore($path !== '' ? $path : Support\FileOctaneStore::defaultDirectory($this->shareKey()));
+    }
+
+    /** @return list<string> a list of names, or a comma-separated string of them */
+    private static function names(mixed $names): array
+    {
+        $names = is_string($names) ? explode(',', $names) : (array) $names;
+
+        return array_values(array_filter(array_map(static fn ($n) => is_string($n) ? trim($n) : '', $names), static fn (string $n) => $n !== ''));
     }
 
     /** What processes that report to the same project and environment have in common. */

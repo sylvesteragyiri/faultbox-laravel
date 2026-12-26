@@ -172,6 +172,18 @@ Every attempt of every job your workers run, successful ones included, is shown 
 
 A busy queue costs disk on the Faultbox server, not memory: about 100 MB per job a second at its default 48-hour retention for successful runs. Set `FAULTBOX_JOB_RUNS_ENABLED=false` to turn it off.
 
+## Queue sizes
+
+Job runs only show jobs that a worker picked up. If your workers stop or fall behind, Faultbox's **Jobs** page also shows how many jobs are waiting in each queue and how long the oldest has waited, and an alert channel can tell you when that's too long.
+
+- **It needs Laravel's scheduler.** A stopped worker can't report on itself, so the scheduled `faultbox:flush` asks every queue once a minute. The package schedules that command when jobs can wait on your default connection, or when you list queues.
+- **Which queues:** the default connection's own queue, those you list, and those your workers listened to in the last week. Workers note theirs in a cache store, at most once an hour. When the scheduler runs in another container, that must be a store both can reach (`redis`, `database`); otherwise list the queues: `FAULTBOX_QUEUE_SIZES_QUEUES=default,webhooks,redis-long:long`. At most 50 are asked.
+- **The oldest wait counts from when a job was ready to run,** so a delay isn't part of it. A Redis job that was released without a delay counts from the first report that found it waiting.
+- **Any driver:** Redis and database queues tell everything. SQS and Beanstalkd don't tell how long jobs have waited; SQS is asked three times per queue and minute. Before Laravel 12.19, drivers other than Redis only tell how many jobs they hold in all, delayed and running ones included.
+- **Private:** only the connection, the queue name, counts and a duration are sent. To date the oldest job, the first few payloads of a Redis queue are read in your app; nothing from them is sent.
+
+Turn it off with `FAULTBOX_QUEUE_SIZES_ENABLED=false`.
+
 ## Configuration
 
 To publish the config file:
@@ -209,6 +221,9 @@ php artisan vendor:publish --tag=faultbox-config
 | `FAULTBOX_QUEUE_REPORT_JOB_EXCEPTIONS` | `false` | |
 | `FAULTBOX_JOB_RUNS_ENABLED` | `true` | Report every queue job attempt, successful ones included (needs `FAULTBOX_QUEUE_ENABLED`). |
 | `FAULTBOX_JOB_RUNS_INTERVAL` | `60` s | How often buffered job runs are sent; also every 500 runs and when the worker stops. |
+| `FAULTBOX_QUEUE_SIZES_ENABLED` | `true` | Report how many jobs wait in each queue (needs `FAULTBOX_QUEUE_ENABLED` and the scheduler). |
+| `FAULTBOX_QUEUE_SIZES_QUEUES` | none | Queues to ask besides the ones found: `queue` or `connection:queue`, separated by commas. |
+| `FAULTBOX_QUEUE_SIZES_STORE` | default store | Cache store the workers and the scheduler share. |
 | `FAULTBOX_OCTANE_ENABLED` | `true` | Report the health of Octane workers on FrankenPHP. Needs the scheduler. |
 | `FAULTBOX_OCTANE_STORE` | none | Cache store the workers and the scheduler share, for several hosts or containers. Without it, files in the temp directory. |
 | `FAULTBOX_OCTANE_PATH` | temp directory | Directory for those files. |

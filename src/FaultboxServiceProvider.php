@@ -21,6 +21,7 @@ use Illuminate\Queue\Events\JobFailed;
 use Illuminate\Queue\Events\JobProcessed;
 use Illuminate\Queue\Events\JobProcessing;
 use Illuminate\Queue\Events\JobTimedOut;
+use Illuminate\Queue\Events\Looping;
 use Illuminate\Queue\Events\WorkerStopping;
 use Illuminate\Support\ServiceProvider;
 
@@ -82,6 +83,7 @@ class FaultboxServiceProvider extends ServiceProvider
         $this->registerRequestMonitoring();
         $this->registerOctaneMonitoring(); // first, so a request's duration leaves out sending its events
         $this->registerOctane();
+        $this->scheduleFlush();
 
         // Web requests buffer events; send them once the response is out.
         $this->app->terminating(fn () => self::safely(function () {
@@ -134,17 +136,6 @@ class FaultboxServiceProvider extends ServiceProvider
         if (! $config->get('faultbox.octane.enabled', true) || ! class_exists(self::OCTANE_WORKER_STARTING)) {
             return;
         }
-        if ($this->app->runningInConsole()) {
-            $this->callAfterResolving(Schedule::class, function (Schedule $schedule) use ($config) {
-                if (! $this->app->make(Client::class)->isEnabled()) {
-                    return;
-                }
-                $flush = $schedule->command('faultbox:flush')->everyMinute();
-                if ($config->get('faultbox.octane.store')) {
-                    $flush->onOneServer(); // the workers of every server are in the shared store
-                }
-            });
-        }
         if (! function_exists('frankenphp_handle_request')) {
             return;
         }
@@ -163,6 +154,26 @@ class FaultboxServiceProvider extends ServiceProvider
         ] as $event => $listener) {
             $events->listen($event, static fn ($e) => self::safely(static fn () => $listener($e)));
         }
+    }
+
+    /** Reports once a minute on what no single request or job can: Octane's workers and the queues. */
+    private function scheduleFlush(): void
+    {
+        if (! $this->app->runningInConsole()) {
+            return;
+        }
+        $this->callAfterResolving(Schedule::class, fn (Schedule $schedule) => self::safely(function () use ($schedule) {
+            $client = $this->app->make(Client::class);
+            $config = $this->app['config'];
+            $octane = $config->get('faultbox.octane.enabled', true) && class_exists(self::OCTANE_WORKER_STARTING);
+            if (! $client->isEnabled() || (! $octane && ! $client->queueSizes()?->hasQueues())) {
+                return;
+            }
+            $flush = $schedule->command('faultbox:flush')->everyMinute();
+            if ($octane && $config->get('faultbox.octane.store')) {
+                $flush->onOneServer(); // the workers of every server are in the shared store
+            }
+        }));
     }
 
     /**
@@ -404,6 +415,11 @@ class FaultboxServiceProvider extends ServiceProvider
             $client->jobRuns()?->abandonRunning();
             $client->flushAll();
         }));
+
+        // Returns nothing: a listener that returns false pauses the worker.
+        $events->listen(Looping::class, function (Looping $e): void {
+            self::safely(fn () => $this->app->make(Client::class)->queueSizes()?->looping((string) $e->connectionName, (string) $e->queue));
+        });
 
         if ($this->app['config']->get('faultbox.queue.job_runs.enabled', true)) {
             self::stampDispatches();
