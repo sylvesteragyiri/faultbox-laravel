@@ -228,6 +228,20 @@ class ServerContractTest extends TestCase
         $this->assertStringContainsString('"count":1', $this->client()->lastResponse()->body);
     }
 
+    public function test_queue_workers_are_accepted(): void
+    {
+        $worker = $this->client()->queueWorkers();
+        $worker->starting('redis', 'default,webhooks', new \Illuminate\Queue\WorkerOptions(timeout: 90));
+        $this->assertAccepted('a worker that starts');
+        $job = new \Faultbox\Laravel\Tests\Fixtures\WorkerJob('App\\Jobs\\ImportOrders', 3600);
+        $worker->jobStarting($job);
+        $this->assertAccepted('a worker with a long job');
+        $worker->jobEnded($job);
+        $worker->stopping(new \Illuminate\Queue\Events\WorkerStopping(12));
+        $this->assertAccepted('a worker that stops');
+        $this->assertStringContainsString('"count":1', $this->client()->lastResponse()->body);
+    }
+
     public function test_outgoing_calls_are_accepted(): void
     {
         $server = new LocalHttpServer();

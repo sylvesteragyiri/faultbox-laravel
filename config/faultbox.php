@@ -116,6 +116,14 @@ return [
             'queues' => array_filter(explode(',', (string) env('FAULTBOX_QUEUE_SIZES_QUEUES', ''))),
             'store' => env('FAULTBOX_QUEUE_SIZES_STORE'),
         ],
+
+        // Which workers are running, on which queues, and the job each one is
+        // at. A worker reports when it starts and stops, about once a minute
+        // in between, and before a job that may run for long. Only the job's
+        // class is sent. Works for queue:work and Horizon.
+        'workers' => [
+            'enabled' => env('FAULTBOX_QUEUE_WORKERS_ENABLED', true),
+        ],
     ],
 
     /*

@@ -132,6 +132,8 @@ class Client
     /** Counts the jobs waiting in the app's queues; null when that's off. */
     private ?QueueSizeMonitor $queueSizes = null;
 
+    private ?QueueWorkerMonitor $queueWorkers = null;
+
     /** Follows this Octane worker; null when Octane monitoring is off. */
     private ?OctaneMonitor $octane = null;
 
@@ -333,6 +335,12 @@ class Client
     public function queueSizes(): ?QueueSizeMonitor
     {
         return $this->queueSizes;
+    }
+
+    /** @internal The queue-worker monitor, or null when worker reports are off. */
+    public function queueWorkers(): ?QueueWorkerMonitor
+    {
+        return $this->queueWorkers;
     }
 
     /** @internal The job-run monitor, or null when job-run monitoring is off. */
@@ -631,6 +639,13 @@ class Client
                 fn () => $this->app->make('cache')->store(($queue['sizes']['store'] ?? null) ?: null)->getStore(),
                 'faultbox:queues:' . $this->shareKey() . ':',
                 fn (): float => ($this->clock)(),
+            )
+            : null;
+        $this->queueWorkers = (($queue['enabled'] ?? true) && ($queue['workers']['enabled'] ?? true))
+            ? new QueueWorkerMonitor(
+                fn (array $item) => $this->deliver(self::TELEMETRY_PATH, $this->batch() + ['queue_workers' => [$item]]),
+                fn (): float => ($this->clock)(),
+                extension_loaded('pcntl'),
             )
             : null;
         $this->cache = ($config['cache']['enabled'] ?? true)

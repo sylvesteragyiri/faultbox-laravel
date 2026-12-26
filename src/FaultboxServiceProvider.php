@@ -98,6 +98,7 @@ class FaultboxServiceProvider extends ServiceProvider
                     $this->app->make(Client::class)->octane()?->shutdown(error_get_last());
                     $this->app->make(QueueMonitor::class)->flushPending();
                     $this->app->make(Client::class)->flushAll();
+                    $this->app->make(Client::class)->queueWorkers()?->shutdown(error_get_last());
                 }
             });
         });
@@ -415,6 +416,7 @@ class FaultboxServiceProvider extends ServiceProvider
             $client->jobRuns()?->abandonRunning();
             $client->flushAll();
         }));
+        $this->registerQueueWorkerMonitoring($events);
 
         // Returns nothing: a listener that returns false pauses the worker.
         $events->listen(Looping::class, function (Looping $e): void {
@@ -424,6 +426,26 @@ class FaultboxServiceProvider extends ServiceProvider
         if ($this->app['config']->get('faultbox.queue.job_runs.enabled', true)) {
             self::stampDispatches();
         }
+    }
+
+    /** Which workers are running and what they do. After the listeners above, so a job's failure is sent first. */
+    private function registerQueueWorkerMonitoring(Dispatcher $events): void
+    {
+        if (! $this->app['config']->get('faultbox.queue.workers.enabled', true)) {
+            return;
+        }
+        $workers = fn () => $this->app->make(Client::class)->queueWorkers();
+        // By name: Laravel has this event since 12.19.
+        $events->listen('Illuminate\Queue\Events\WorkerStarting', fn ($e) => self::safely(fn () => $workers()?->starting((string) $e->connectionName, (string) $e->queue, $e->workerOptions)));
+        // Returns nothing: a listener that returns false pauses the worker.
+        $events->listen(Looping::class, function (Looping $e) use ($workers): void {
+            self::safely(fn () => $workers()?->looping((string) $e->connectionName, (string) $e->queue, $e->workerOptions ?? null));
+        });
+        $events->listen(JobProcessing::class, fn (JobProcessing $e) => self::safely(fn () => $workers()?->jobStarting($e->job)));
+        $events->listen(JobProcessed::class, fn (JobProcessed $e) => self::safely(fn () => $workers()?->jobEnded($e->job)));
+        $events->listen(JobExceptionOccurred::class, fn (JobExceptionOccurred $e) => self::safely(fn () => $workers()?->jobEnded($e->job)));
+        $events->listen(JobTimedOut::class, fn () => self::safely(fn () => $workers()?->jobTimedOut()));
+        $events->listen(WorkerStopping::class, fn (WorkerStopping $e) => self::safely(fn () => $workers()?->stopping($e)));
     }
 
     /**

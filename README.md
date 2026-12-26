@@ -184,6 +184,18 @@ Job runs only show jobs that a worker picked up. If your workers stop or fall be
 
 Turn it off with `FAULTBOX_QUEUE_SIZES_ENABLED=false`.
 
+## Running workers
+
+Each queue worker also reports about itself: its queues, whether it's idle or busy and with which job, its memory, and why it stopped. Faultbox lists the running workers on the **Jobs** page, and an alert channel can tell you when a queue has had no worker for a while.
+
+- **For `queue:work` and Horizon, with any driver,** through Laravel's worker events. No scheduler or shared cache needed. `queue:listen` and `queue:work --once` don't fire them.
+- **Cheap:** one small request when a worker starts and stops, and about once a minute in between. A worker can't report while it runs a job, so a job whose timeout is over 90 seconds is announced first. When such jobs turn out quick, that's at most one request every 5 seconds.
+- **Timeouts need `pcntl`,** as they do in Laravel. Without the extension, a job counts as having none.
+- **Why a worker stopped** comes from Laravel 13. On Laravel 12, only a memory limit, a timed-out job and `--stop-when-empty` can be told.
+- **Private:** only the host name, process ID, connection, queue names, counters and the job's class are sent.
+
+Turn it off with `FAULTBOX_QUEUE_WORKERS_ENABLED=false`.
+
 ## Configuration
 
 To publish the config file:
@@ -224,6 +236,7 @@ php artisan vendor:publish --tag=faultbox-config
 | `FAULTBOX_QUEUE_SIZES_ENABLED` | `true` | Report how many jobs wait in each queue (needs `FAULTBOX_QUEUE_ENABLED` and the scheduler). |
 | `FAULTBOX_QUEUE_SIZES_QUEUES` | none | Queues to ask besides the ones found: `queue` or `connection:queue`, separated by commas. |
 | `FAULTBOX_QUEUE_SIZES_STORE` | default store | Cache store the workers and the scheduler share. |
+| `FAULTBOX_QUEUE_WORKERS_ENABLED` | `true` | Report which queue workers are running (needs `FAULTBOX_QUEUE_ENABLED`). |
 | `FAULTBOX_OCTANE_ENABLED` | `true` | Report the health of Octane workers on FrankenPHP. Needs the scheduler. |
 | `FAULTBOX_OCTANE_STORE` | none | Cache store the workers and the scheduler share, for several hosts or containers. Without it, files in the temp directory. |
 | `FAULTBOX_OCTANE_PATH` | temp directory | Directory for those files. |
