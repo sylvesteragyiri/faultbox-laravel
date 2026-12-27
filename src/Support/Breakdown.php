@@ -15,10 +15,10 @@ final class Breakdown
 
     public int $calls = 0;
 
-    /** @var array<string, array{0: int, 1: int, 2: ?string}> count, total time (µs) and origin by connection and statement */
+    /** @var array<string, array{0: int, 1: int, 2: ?string, 3: int}> count, total time (µs), origin and first start (hrtime) by connection and statement */
     public array $byQuery = [];
 
-    /** @var array<string, array{0: int, 1: int, 2: ?string, 3: int}> the same by call, and how many failed */
+    /** @var array<string, array{0: int, 1: int, 2: ?string, 3: int, 4: int}> the same by call, and how many failed */
     public array $byCall = [];
 
     /** @var list<array{0: int, 1: int}> when calls ran (hrtime), to count those at the same time once */

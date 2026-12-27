@@ -91,6 +91,11 @@ class BreakdownTest extends TestCase
         $this->assertSame(['call', 'GET', 'api.example.com', '/v1/customers/*', 1, 0],
             [$call['kind'], $call['method'], $call['host'], $call['path'], $call['times'], $call['failed']]);
         $this->assertMatchesRegularExpression('~^tests/Feature/BreakdownTest\.php:\d+$~', $call['origin']);
+        $starts = [$invoice['start_us'], $lines['start_us'], $fast['start_us'], $call['start_us']];
+        $sorted = $starts;
+        sort($sorted);
+        $this->assertSame($sorted, $starts, 'in the order they ran, whatever took longest');
+        $this->assertSame(0, $starts[0], 'counted from the first');
 
         $sent = json_encode($fake->telemetryBatches());
         foreach (['s3cret', 'hunter2', 'cus_9s6', '4242'] as $secret) {
@@ -213,6 +218,22 @@ class BreakdownTest extends TestCase
             $monitor->call(new \stdClass(), $second + $i * 10_000_000, 15, 'GET', 'api.example.com', '/', null, false);
         }
         $this->assertSame(10_005_000, $monitor->request()['call_us']);
+    }
+
+    public function test_repeats_count_from_the_first_start(): void
+    {
+        $monitor = self::monitor();
+        $now = (int) hrtime(true);
+        // In a pool, the call that started first can end last.
+        $monitor->call(new \stdClass(), $now - 80_000_000, 10, 'GET', 'a.example.com', '/', null, false);
+        $monitor->call(new \stdClass(), $now - 100_000_000, 60, 'GET', 'a.example.com', '/', null, true);
+        $monitor->call(new \stdClass(), $now - 90_000_000, 5, 'GET', 'b.example.com', '/', null, false);
+        $monitor->query('mysql', 'select 1', 20_000);
+        $monitor->query('mysql', 'select 1', 1);
+        [$query, $a, $b] = $monitor->request()['parts'];
+        $this->assertSame([0, 1, 10_000], [$a['start_us'], $a['failed'], $b['start_us']]);
+        $this->assertGreaterThanOrEqual(80_000, $query['start_us'], 'when it began, not when it was reported');
+        $this->assertLessThan(100_000, $query['start_us']);
     }
 
     public function test_the_size_is_limited(): void

@@ -118,7 +118,7 @@ final class BreakdownMonitor
             return; // still in the total
         }
         $entry = &$breakdown->byQuery[$key];
-        $entry ??= [0, 0, null];
+        $entry ??= [0, 0, null, (int) hrtime(true) - $us * 1000]; // it has just ended
         $entry[0]++;
         $entry[1] += $us;
         if ($entry[2] === null && $entry[1] >= self::ORIGIN_US && $breakdown->origins < self::MAX_ORIGINS) {
@@ -157,10 +157,11 @@ final class BreakdownMonitor
             return;
         }
         $entry = &$breakdown->byCall[$key];
-        $entry ??= [0, 0, $origin, 0];
+        $entry ??= [0, 0, $origin, $start, 0];
         $entry[0]++;
         $entry[1] += $ms * 1000;
-        $entry[3] += (int) $failed;
+        $entry[3] = min($entry[3], $start); // in a pool, the first to start may end last
+        $entry[4] += (int) $failed;
     }
 
     /** The job was stopped while it waited for this call. */
@@ -198,23 +199,26 @@ final class BreakdownMonitor
     private function result(Breakdown $breakdown): array
     {
         $result = $parts = [];
+        // Starts are counted from the first one, so that the steps can be put in order.
+        $starts = array_merge(array_column($breakdown->byQuery, 3), array_column($breakdown->byCall, 3));
+        $first = $starts === [] ? 0 : min($starts);
         if ($this->queries) {
             $result += ['queries' => $breakdown->queries, 'query_us' => $breakdown->queryUs];
-            foreach (self::slowest($breakdown->byQuery) as $key => [$times, $us, $origin]) {
+            foreach (self::slowest($breakdown->byQuery) as $key => [$times, $us, $origin, $start]) {
                 [$connection, $sql] = explode("\0", $key, 2);
                 if (strlen($sql) > self::MAX_SQL_BYTES) {
                     $sql = mb_strcut($sql, 0, self::MAX_SQL_BYTES - 3, 'UTF-8') . '…';
                 }
-                $parts[] = ['kind' => 'query', 'connection' => $connection, 'sql' => $sql, 'times' => $times, 'us' => $us]
+                $parts[] = ['kind' => 'query', 'connection' => $connection, 'sql' => $sql, 'times' => $times, 'us' => $us, 'start_us' => intdiv($start - $first, 1000)]
                     + ($origin === null ? [] : ['origin' => $origin]);
             }
         }
         if ($this->calls) {
             $us = array_sum(array_map(static fn (array $span) => intdiv($span[1] - $span[0], 1000), self::merged($breakdown->spans)));
             $result += ['calls' => $breakdown->calls, 'call_us' => $us];
-            foreach (self::slowest($breakdown->byCall) as $key => [$times, $us, $origin, $failed]) {
+            foreach (self::slowest($breakdown->byCall) as $key => [$times, $us, $origin, $start, $failed]) {
                 [$method, $host, $path] = explode(' ', $key, 3);
-                $parts[] = ['kind' => 'call', 'method' => $method, 'host' => $host, 'path' => $path, 'times' => $times, 'us' => $us, 'failed' => $failed]
+                $parts[] = ['kind' => 'call', 'method' => $method, 'host' => $host, 'path' => $path, 'times' => $times, 'us' => $us, 'start_us' => intdiv($start - $first, 1000), 'failed' => $failed]
                     + ($origin === null ? [] : ['origin' => $origin]);
             }
         }

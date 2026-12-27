@@ -302,6 +302,7 @@ class ServerContractTest extends TestCase
         $breakdown = array_merge(...array_column($batches, 'request_samples'))[0]['breakdown'];
         $this->assertSame([2, 1, ['query', 'query', 'call']], [$breakdown['queries'], $breakdown['calls'], array_column($breakdown['parts'], 'kind')]);
         $this->assertStringStartsWith('tests/E2E/ServerContractTest.php:', $breakdown['parts'][2]['origin']);
+        $this->assertCount(3, array_column($breakdown['parts'], 'start_us'));
         foreach ($batches as $batch) {
             $response = $this->client()->sendNow(Client::TELEMETRY_PATH, $batch);
             $this->assertSame(202, $response->status, "breakdown: {$response->status} {$response->body}");
