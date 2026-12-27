@@ -363,6 +363,8 @@ On FrankenPHP, the package also reports what takes an Octane app down without an
 
 **Workers and scheduler in different containers, or several hosts:** they must see the same records. Name a shared cache store, such as `FAULTBOX_OCTANE_STORE=redis`; one host then reports for all. Without it, the records are files in the temp directory.
 
+**If that cache is emptied,** for example by `php artisan optimize:clear` or a Redis restart, the list of workers repairs itself, idle workers included. Each worker also keeps a copy of its record in the temp directory of its own machine, and once a minute a worker that serves a request puts back what is missing. With at least one request every 30 seconds, such as a health check, that takes about 2 minutes. Without `/proc` (macOS, Windows), a worker only puts back its own record, so an idle one returns with its next request.
+
 **When a request counts as stuck:** after 30 seconds. Change it per route name or URI in `config/faultbox.php`; `0` is for routes that run long by design:
 
 ```php
@@ -380,7 +382,7 @@ return Faultbox::stream(fn () => $feed->next(), lifetime: 120);
 
 The callback returns the next message (a string, or an array sent as JSON), `null` when there is none yet, or `false` to end the stream.
 
-Only route patterns, methods, durations, memory, host names and user IDs are sent, never URLs, query strings or parameter values. A request writes its worker's record 3 to 5 times. In our test on Windows one write to a file took about 0.3 ms, so expect around 1 ms per request there. Turn it off with `FAULTBOX_OCTANE_ENABLED=false`.
+Only route patterns, methods, durations, memory, host names and user IDs are sent, never URLs, query strings or parameter values. A request writes its worker's record 3 to 5 times. In our test on Windows one write to a file took about 0.3 ms, so expect around 1 ms per request there. With `FAULTBOX_OCTANE_STORE`, each of those is one write to the cache and one to a local file, and once a minute each worker in use also reads the list of workers from the cache. Turn it off with `FAULTBOX_OCTANE_ENABLED=false`.
 
 ## How events are sent
 

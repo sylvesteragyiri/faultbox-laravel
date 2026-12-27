@@ -752,7 +752,12 @@ class Client
     {
         $store = (string) ($octane['store'] ?? '');
         if ($store !== '') {
-            return new Support\CacheOctaneStore($this->app->make('cache')->store($store)->getStore(), 'faultbox:octane:' . $this->shareKey() . ':');
+            return new Support\CacheOctaneStore(
+                $this->app->make('cache')->store($store)->getStore(),
+                'faultbox:octane:' . $this->shareKey() . ':',
+                Support\FileOctaneStore::defaultDirectory('copies-' . $this->shareKey()),
+                fn (): float => ($this->clock)(),
+            );
         }
         $path = (string) ($octane['path'] ?? '');
 

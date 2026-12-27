@@ -8,17 +8,21 @@ require_once __DIR__ . '/../Fixtures/FrankenPhp.php';
 use Faultbox\Laravel\Client;
 use Faultbox\Laravel\OctaneMonitor;
 use Faultbox\Laravel\Support\FileOctaneStore;
+use Faultbox\Laravel\Support\Uuid;
 use Faultbox\Laravel\Tests\TestCase;
 use Faultbox\Laravel\Transport\FakeTransport;
 use Faultbox\Laravel\Transport\Response as HttpResponse;
 use Illuminate\Auth\Events\Authenticated;
 use Illuminate\Auth\GenericUser;
+use Illuminate\Cache\ArrayStore;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Filesystem\Filesystem;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Routing\Events\RouteMatched;
 use Illuminate\Routing\Route;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Sleep;
 use Laravel\Octane\Events\RequestHandled;
 use Laravel\Octane\Events\RequestReceived;
 use Laravel\Octane\Events\RequestTerminated;
@@ -36,6 +40,12 @@ class OctaneMonitorTest extends TestCase
 {
     private string $path;
 
+    /** Where workers that use a cache store keep local copies of their records. */
+    private string $copies;
+
+    /** What the package puts before its keys in that cache store. */
+    private string $prefix;
+
     private float $now;
 
     private FakeTransport $fake;
@@ -45,6 +55,10 @@ class OctaneMonitorTest extends TestCase
         $this->now = microtime(true);
         $this->path = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'faultbox-octane-test-' . bin2hex(random_bytes(6));
         $this->faultboxConfig['faultbox.octane.path'] = $this->path;
+        $this->faultboxConfig['faultbox.api_key'] = 'fbx_' . bin2hex(random_bytes(20)); // its own copies
+        $key = md5($this->faultboxConfig['faultbox.dsn'] . "\0" . $this->faultboxConfig['faultbox.api_key'] . "\0testing");
+        $this->copies = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'faultbox-octane-copies-' . $key;
+        $this->prefix = 'faultbox:octane:' . $key . ':';
         $this->faultboxConfig['faultbox.octane.thresholds'] = ['reports.*' => 120, 'api/events' => 0];
         parent::setUp();
         $this->start();
@@ -53,6 +67,7 @@ class OctaneMonitorTest extends TestCase
     protected function tearDown(): void
     {
         (new Filesystem())->deleteDirectory($this->path);
+        (new Filesystem())->deleteDirectory($this->copies);
         parent::tearDown();
     }
 
@@ -340,6 +355,324 @@ class OctaneMonitorTest extends TestCase
         $this->dispatch(new WorkerStopping($this->app));
         $this->assertSame('stopped', $this->report()['workers'][0]['state']);
         $this->assertNull($this->report());
+    }
+
+    /**
+     * Makes the workers share a cache store that notes every call. Like the
+     * stores that machines can share, and unlike Laravel's array store, it
+     * has an add().
+     */
+    private function shareCache(): ArrayStore
+    {
+        $store = new class () extends ArrayStore {
+            /** @var list<string> */
+            public array $calls = [];
+
+            /** @var ?\Closure(string): void called between the reading of a key and its return */
+            public ?\Closure $reading = null;
+
+            public function get($key)
+            {
+                $this->calls[] = "get $key";
+                $value = parent::get($key);
+                if ($this->reading !== null) {
+                    ($this->reading)($key);
+                }
+
+                return $value;
+            }
+
+            public function put($key, $value, $seconds)
+            {
+                $this->calls[] = "put $key";
+
+                return parent::put($key, $value, $seconds);
+            }
+
+            public function add($key, $value, $seconds): bool
+            {
+                $this->calls[] = "add $key";
+
+                return parent::get($key) === null && parent::put($key, $value, $seconds);
+            }
+        };
+        $this->app['cache']->extend('shared', fn ($app) => $app['cache']->repository($store));
+        $this->app['config']->set('cache.stores.shared', ['driver' => 'shared']);
+        $this->app['config']->set('faultbox.octane.store', 'shared');
+
+        return $store;
+    }
+
+    /** Starts a worker with a client and store of its own, as each FrankenPHP thread has. */
+    private function startWorker(): OctaneMonitor
+    {
+        $this->refreshClient();
+        $worker = $this->start()->octane();
+        $worker->workerStarting();
+
+        return $worker;
+    }
+
+    private function serve(OctaneMonitor $worker): void
+    {
+        $worker->requestReceived(Request::create('https://shop.test/up'));
+        $worker->routeMatched('up', null);
+        $worker->requestEnded();
+    }
+
+    /** @return list<string> the state of each worker in the next report */
+    private function states(): array
+    {
+        return array_column($this->report()['workers'] ?? [], 'state');
+    }
+
+    private function needsProc(): void
+    {
+        if (! is_dir('/proc/self')) {
+            $this->markTestSkipped('Needs /proc.');
+        }
+    }
+
+    public function test_one_request_brings_back_every_worker_after_the_cache_was_emptied(): void
+    {
+        $this->needsProc();
+        $store = $this->shareCache();
+        $workers = [];
+        for ($i = 0; $i < 8; $i++) {
+            $workers[] = $this->startWorker();
+        }
+        $workers[7]->requestReceived(null); // busy when the cache is emptied
+        $before = $this->report()['workers'];
+        $this->assertCount(8, $before);
+
+        $store->flush();
+        $this->assertNull($this->report());
+        $this->now += 60;
+        $this->serve($workers[0]);
+
+        $after = $this->report();
+        $this->assertEqualsCanonicalizing(array_column($before, 'id'), array_column($after['workers'], 'id'));
+        $this->assertSame([1, 8], [$after['saturation'][0]['busy'], $after['saturation'][0]['total']]);
+    }
+
+    public function test_it_also_works_with_a_store_that_cannot_add(): void
+    {
+        $this->needsProc();
+        $this->app['config']->set('faultbox.octane.store', 'array');
+        $worker = $this->startWorker();
+        $this->startWorker();
+        $this->app['cache']->store('array')->flush();
+        $this->now += 60;
+        $this->serve($worker);
+        $this->assertSame(['idle', 'idle'], $this->states());
+    }
+
+    public function test_a_worker_missing_from_the_list_is_listed_again(): void
+    {
+        $store = $this->shareCache();
+        $worker = $this->startWorker();
+        $this->assertSame(['idle'], $this->states());
+
+        $store->forget($this->prefix . 'index');
+        $this->now += 59;
+        $this->serve($worker);
+        $this->assertSame([], $this->states(), 'checked less than a minute ago');
+        $this->now += 1;
+        $this->serve($worker);
+        $this->assertSame(['idle'], $this->states());
+    }
+
+    public function test_a_listed_idle_worker_keeps_its_newer_record(): void
+    {
+        $this->needsProc();
+        $store = $this->shareCache();
+        $worker = $this->startWorker();
+        $idle = $this->startWorker();
+        $copies = new FileOctaneStore($this->copies);
+        $old = $copies->all();
+        $this->serve($idle);
+        foreach ($old as $id => $record) {
+            $copies->put($id, $record); // as if the last writes had failed
+        }
+
+        $store->forget($this->prefix . 'index');
+        $this->now += 60;
+        $this->serve($worker);
+        $this->assertSame([1, 1], array_column($this->report()['workers'], 'requests'));
+    }
+
+    public function test_workers_that_ended_do_not_come_back(): void
+    {
+        $this->needsProc();
+        $store = $this->shareCache();
+        $worker = $this->startWorker();
+        $this->startWorker()->workerStopping();
+        $this->startWorker()->shutdown(null);
+        $this->assertEqualsCanonicalizing(['idle', 'stopped', 'crashed'], $this->states());
+        $this->assertCount(1, (new FileOctaneStore($this->copies))->all());
+
+        $store->flush();
+        $this->now += 60;
+        $this->serve($worker);
+        $this->assertSame(['idle'], $this->states());
+    }
+
+    public function test_a_worker_that_stops_during_a_repair_does_not_come_back(): void
+    {
+        $this->needsProc();
+        $store = $this->shareCache();
+        $worker = $this->startWorker();
+        $stopping = $this->startWorker();
+        $store->flush();
+        $this->now += 60;
+        // The repair has found the copy and seen that it isn't listed. Before
+        // it restores it, the worker stops, is reported and is forgotten.
+        $reported = [];
+        $store->reading = function (string $key) use ($store, $stopping, &$reported): void {
+            if ($key === $this->prefix . 'index') {
+                $store->reading = null;
+                $stopping->workerStopping();
+                $reported = $this->states();
+            }
+        };
+        $this->serve($worker);
+        $this->assertContains('stopped', $reported);
+        $this->assertSame(['idle'], $this->states());
+    }
+
+    public function test_copies_from_elsewhere_are_not_restored(): void
+    {
+        $this->shareCache();
+        $worker = $this->startWorker();
+        $copies = new FileOctaneStore($this->copies);
+        $record = array_values($copies->all())[0];
+        $copy = function (array $changes) use ($copies, $record): string {
+            $id = Uuid::v7();
+            $copies->put($id, ['id' => $id] + $changes + $record);
+
+            return $id;
+        };
+        $copy(['process' => getmypid() . ':0']); // the PID is the same, its start time isn't
+        $copy(['host' => 'another-host']);
+        $copy(['process' => null]);
+        $copy(['state' => 'stopped']);
+
+        $this->now += 60;
+        $this->serve($worker);
+        $this->assertSame([$record['id']], array_column($this->report()['workers'], 'id'));
+    }
+
+    public function test_copies_nobody_needs_are_deleted(): void
+    {
+        $this->needsProc();
+        $this->shareCache();
+        $worker = $this->startWorker();
+        $copies = new FileOctaneStore($this->copies);
+        $own = array_key_first($copies->all());
+        $record = $copies->get($own);
+        [$earlier, $running, $host] = [Uuid::v7(), Uuid::v7(), Uuid::v7()];
+        $copies->put($earlier, ['process' => getmypid() . ':0'] + $record);
+        $copies->put($running, ['process' => OctaneMonitor::process(1)] + $record); // a second server on this host
+        $copies->put($host, ['host' => 'another-host'] + $record);
+
+        $this->now += 60;
+        $this->serve($worker);
+        $this->assertEqualsCanonicalizing([$own, $running, $host], array_keys($copies->all()));
+        $this->now += 86_400;
+        $this->serve($worker);
+        $this->assertEqualsCanonicalizing([$own, $running], array_keys($copies->all()), 'its process cannot be looked up');
+    }
+
+    public function test_the_list_is_read_once_a_minute_per_worker(): void
+    {
+        $store = $this->shareCache();
+        $workers = [$this->startWorker(), $this->startWorker()];
+        $other = static fn (string $call): bool => ! str_starts_with($call, 'put ');
+
+        $store->calls = [];
+        for ($i = 0; $i < 5; $i++) {
+            $this->now += 11;
+            array_map($this->serve(...), $workers);
+        }
+        $this->assertCount(30, $store->calls, 'three writes per request');
+        $this->assertSame([], array_filter($store->calls, $other), 'and nothing else');
+
+        $this->now += 5;
+        array_map($this->serve(...), $workers);
+        array_map($this->serve(...), $workers);
+        $this->assertSame(array_fill(0, 2, 'get ' . $this->prefix . 'index'), array_values(array_filter($store->calls, $other)));
+    }
+
+    /** Starts a worker while another one holds the lock on the list. */
+    private function startWorkerUnlisted(ArrayStore $store): OctaneMonitor
+    {
+        $lock = $store->lock($this->prefix . 'lock', 60);
+        $this->assertTrue($lock->get());
+        Sleep::fake(syncWithCarbon: true);
+        try {
+            return $this->startWorker();
+        } finally {
+            Sleep::fake(false);
+            Carbon::setTestNow();
+            $lock->release();
+        }
+    }
+
+    public function test_a_worker_that_could_not_be_listed_at_start_is_listed_later(): void
+    {
+        $worker = $this->startWorkerUnlisted($this->shareCache());
+        $this->assertSame([], $this->states());
+        $this->now += 60;
+        $this->serve($worker);
+        $this->assertSame(['idle'], $this->states());
+    }
+
+    public function test_an_idle_worker_that_could_not_be_listed_at_start_is_listed_by_another(): void
+    {
+        $this->needsProc();
+        $store = $this->shareCache();
+        $worker = $this->startWorker();
+        $this->startWorkerUnlisted($store);
+        $this->assertSame(['idle'], $this->states());
+        $this->now += 60;
+        $this->serve($worker);
+        $this->assertSame(['idle', 'idle'], $this->states());
+    }
+
+    public function test_a_failed_repair_is_tried_again_and_breaks_nothing(): void
+    {
+        $store = $this->shareCache();
+        $worker = $this->startWorker();
+        $store->flush();
+        $store->reading = fn () => throw new \RuntimeException('the cache is down');
+        $this->now += 60;
+        $this->serve($worker);
+        $store->reading = null;
+        $this->assertSame([], $this->states());
+
+        $this->now += 60;
+        $this->serve($worker);
+        $this->assertSame(2, $this->report()['workers'][0]['requests'], 'no request was missed');
+    }
+
+    public function test_copies_that_cannot_be_written_break_nothing(): void
+    {
+        file_put_contents($this->copies, 'a file where the directory should be');
+        try {
+            $store = $this->shareCache();
+            $worker = $this->startWorker();
+            $this->serve($worker);
+            $this->assertSame(1, $this->report()['workers'][0]['requests']);
+
+            $store->flush();
+            $this->now += 60;
+            $this->serve($worker);
+            $this->assertSame(2, $this->report()['workers'][0]['requests'], 'it still lists itself');
+            $worker->workerStopping();
+            $this->assertSame(['stopped'], $this->states());
+        } finally {
+            unlink($this->copies);
+        }
     }
 
     public function test_a_broken_store_never_breaks_a_request(): void
