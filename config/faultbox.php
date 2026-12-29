@@ -49,6 +49,23 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Extra headers
+    |--------------------------------------------------------------------------
+    |
+    | Sent with every delivery, for a proxy or login in front of Faultbox. In
+    | .env, separate them with commas:
+    |
+    |   FAULTBOX_HEADERS="CF-Access-Client-Id: abc.access, CF-Access-Client-Secret: xyz"
+    |
+    | or use an array here: ['CF-Access-Client-Id' => env('CF_ACCESS_CLIENT_ID')].
+    | With your own Authorization header, the API key moves to X-Faultbox-Key.
+    |
+    */
+
+    'headers' => env('FAULTBOX_HEADERS'),
+
+    /*
+    |--------------------------------------------------------------------------
     | Circuit breaker
     |--------------------------------------------------------------------------
     |

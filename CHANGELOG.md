@@ -15,6 +15,7 @@ First release, for Faultbox server API v1.
   - Uses curl, or PHP streams if curl isn't available.
   - Gzip compression, short timeouts, and one retry on `429`/`503`.
   - Never throws.
+- **Extra headers:** `FAULTBOX_HEADERS` (or `headers` in the config file) adds headers to every delivery, such as a Cloudflare Access service token. With your own `Authorization` header, the API key is sent as `X-Faultbox-Key`. `faultbox:test` names headers it can't use, and says when a proxy rather than Faultbox refused the request.
 - **Privacy:** an allowlist of request headers, the user ID only, and redaction of sensitive keys in context, URLs and job metadata.
 - **Laravel Octane support:** per-request state (context, user, correlation ID) is reset when each request starts, the request and user are read from that request's sandbox, and events are sent after the response. Context set in service providers is kept. No dependency on `laravel/octane`.
 - **Never slows down the app:**

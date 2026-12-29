@@ -2,9 +2,16 @@
 
 // Router for `php -S`, used by tests that need a real HTTP server.
 // /status/503 answers 503, /slow/200 waits 200 ms, /redirect/2 redirects twice,
-// /stall/600 stops halfway through the body for 600 ms.
+// /stall/600 stops halfway through the body for 600 ms,
+// /headers answers with the headers it received, as JSON.
 $path = (string) parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
 
+if ($path === '/headers') {
+    header('Content-Type: application/json');
+    echo json_encode(array_change_key_case(getallheaders()));
+
+    return;
+}
 if (preg_match('#^/status/(\d{3})#', $path, $m)) {
     http_response_code((int) $m[1]);
 } elseif (preg_match('#^/slow/(\d+)#', $path, $m)) {

@@ -11,11 +11,13 @@ final class HttpTransport implements Transport
 {
     public const USER_AGENT = 'faultbox-laravel/1.0';
 
+    /** @param array<string, string> $headers extra headers, checked by Support\Headers */
     public function __construct(
         private readonly string $dsn,
         private readonly string $apiKey,
         private readonly float $timeout = 2.0,
         private readonly float $connectTimeout = 1.0,
+        private readonly array $headers = [],
     ) {
     }
 
@@ -27,12 +29,7 @@ final class HttpTransport implements Transport
                 return new Response(0, error: 'could not encode event: ' . json_last_error_msg());
             }
 
-            $headers = [
-                'Content-Type: application/json',
-                'Accept: application/json',
-                'Authorization: Bearer ' . $this->apiKey,
-                'User-Agent: ' . self::USER_AGENT,
-            ];
+            $headers = $this->headers();
             if (function_exists('gzencode') && strlen($json) > 1024) {
                 $gz = gzencode($json, 6);
                 if ($gz !== false) {
@@ -49,6 +46,26 @@ final class HttpTransport implements Transport
         } catch (\Throwable $e) {
             return new Response(0, error: $e->getMessage());
         }
+    }
+
+    /** @return list<string> */
+    private function headers(): array
+    {
+        $headers = [
+            'content-type' => 'Content-Type: application/json',
+            'accept' => 'Accept: application/json',
+            'authorization' => 'Authorization: Bearer ' . $this->apiKey,
+            'user-agent' => 'User-Agent: ' . self::USER_AGENT,
+        ];
+        foreach ($this->headers as $name => $value) {
+            $lower = strtolower($name);
+            $headers[$lower] = "$name: $value";
+            if ($lower === 'authorization') { // taken by a proxy's own login
+                $headers['x-faultbox-key'] = 'X-Faultbox-Key: ' . $this->apiKey;
+            }
+        }
+
+        return array_values($headers);
     }
 
     private function sendWithCurl(string $url, array $headers, string $body): Response

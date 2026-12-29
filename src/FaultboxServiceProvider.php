@@ -6,6 +6,7 @@ use Faultbox\Laravel\Console\FlushCommand;
 use Faultbox\Laravel\Console\TestCommand;
 use Faultbox\Laravel\Support\BreakerStores;
 use Faultbox\Laravel\Support\CircuitBreaker;
+use Faultbox\Laravel\Support\Headers;
 use Faultbox\Laravel\Support\Sanitizer;
 use Faultbox\Laravel\Transport\HttpTransport;
 use Faultbox\Laravel\Transport\Response;
@@ -37,7 +38,8 @@ class FaultboxServiceProvider extends ServiceProvider
 
             $transport = $enabled
                 ? new HttpTransport((string) $config['dsn'], (string) $config['api_key'],
-                    (float) ($config['timeout'] ?? 2.0), (float) ($config['connect_timeout'] ?? 1.0))
+                    (float) ($config['timeout'] ?? 2.0), (float) ($config['connect_timeout'] ?? 1.0),
+                    Headers::parse($config['headers'] ?? null)['headers'])
                 : new class implements Transport {
                     public function send(string $path, array $payload): Response
                     {

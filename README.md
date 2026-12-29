@@ -214,6 +214,7 @@ php artisan vendor:publish --tag=faultbox-config
 | `FAULTBOX_DSN` / `FAULTBOX_API_KEY` | — | Both are needed to turn reporting on. |
 | `FAULTBOX_ENVIRONMENT` | `APP_ENV` | If the project lists environments, only those are accepted. |
 | `FAULTBOX_RELEASE` | — | |
+| `FAULTBOX_HEADERS` | — | Extra headers for every delivery. See [Extra headers](#extra-headers). |
 | `FAULTBOX_TIMEOUT` / `FAULTBOX_CONNECT_TIMEOUT` | `2.0` / `1.0` s | Per delivery. |
 | `FAULTBOX_RETRIES` | `1` | Retries on `429`, `503` or fast network errors (never after a timeout). Each retry waits at most 1 s. |
 | `FAULTBOX_FLUSH_BUDGET` | `3.0` s | The most time one request, job or command spends sending. |
@@ -253,6 +254,28 @@ The config file also sets:
 - `sanitize_pattern`, which decides the redacted keys;
 - `ignore_exceptions`, the classes never to send;
 - `max_events_per_request`, which defaults to 50.
+
+### Extra headers
+
+If something in front of your Faultbox server asks for its own credentials, send them with `FAULTBOX_HEADERS`. For a Cloudflare Access service token:
+
+```env
+FAULTBOX_HEADERS="CF-Access-Client-Id: abc.access, CF-Access-Client-Secret: xyz"
+```
+
+Keep the quotes, and separate headers with commas. If a value itself contains a comma followed by something like `name:`, use an array in the config file instead:
+
+```php
+'headers' => [
+    'CF-Access-Client-Id' => env('CF_ACCESS_CLIENT_ID'),
+    'CF-Access-Client-Secret' => env('CF_ACCESS_CLIENT_SECRET'),
+],
+```
+
+- **Your own `Authorization` header** (basic auth, for example) replaces the package's, and the API key goes in `X-Faultbox-Key` instead. If the proxy passes your `Authorization` header on, the Faultbox server must be recent enough to read the key from there.
+- **Not changeable:** `Content-Type`, `Content-Encoding`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Expect` and `X-Faultbox-Key`.
+- **Mistakes never break your app:** a header that can't be used is left out, and `php artisan faultbox:test` says which one and why, without showing its value.
+- Use an `https` address, so that the credentials are encrypted on the way.
 
 ## Testing your application
 

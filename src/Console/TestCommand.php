@@ -4,6 +4,7 @@ namespace Faultbox\Laravel\Console;
 
 use Faultbox\Laravel\Client;
 use Faultbox\Laravel\Exceptions\TestException;
+use Faultbox\Laravel\Support\Headers;
 use Illuminate\Console\Command;
 
 /**
@@ -31,6 +32,10 @@ class TestCommand extends Command
             $this->components->error('Faultbox is disabled (FAULTBOX_ENABLED=false).');
 
             return self::FAILURE;
+        }
+
+        foreach (Headers::parse($config['headers'] ?? null)['problems'] as $problem) {
+            $this->components->warn('Left out of FAULTBOX_HEADERS: ' . $problem);
         }
 
         $this->components->info('Sending a test exception to ' . $config['dsn']);
@@ -61,6 +66,10 @@ class TestCommand extends Command
 
         $reason = match (true) {
             $response->status === 0 => 'Could not reach the server: ' . ($response->error ?? 'unknown error') . '. Check FAULTBOX_DSN.',
+            $response->status >= 300 && $response->status < 400 => "The server answered with a redirect ({$response->status}), which Faultbox never does. "
+                . 'Check that FAULTBOX_DSN is the final address (https, not http). If a login such as Cloudflare Access protects it, set FAULTBOX_HEADERS.',
+            in_array($response->status, [401, 403], true) && $response->errorCode() === null => "Something in front of Faultbox refused the request ({$response->status}), "
+                . 'such as Cloudflare Access or a proxy. Check FAULTBOX_HEADERS.',
             $response->status === 401 => 'The API key was rejected. Copy it again from the project page, or regenerate it.',
             $response->status === 403 => 'The project is disabled in the Faultbox dashboard.',
             $response->status === 422 => 'The server rejected the event: ' . $response->body,
